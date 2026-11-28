@@ -207,9 +207,24 @@ def normalize_prompt_only(
 
     if messages is None:
         messages = [{"role": "user", "content": text}]
+
+    # RL 需要标准答案时（ruled_based_math_reward 的 F.SOLUTIONS），答案由
+    # prompt 侧数据带进来。透传 solutions / answer / solution（GSM8K 的字段
+    # 叫 answer）；str 行没有答案，由调用方决定怎么给。
+    solutions = None
+    if isinstance(row, dict):
+        for key in ("solutions", "answer", "solution"):
+            value = row.get(key)
+            if value is not None:
+                solutions = str(value)
+                break
+
     if system_prompt and messages[0].get("role") != "system":
         messages.insert(0, {"role": "system", "content": system_prompt})
-    return {"messages": messages, "text": text}
+    record = {"messages": messages, "text": text}
+    if solutions is not None:
+        record["solutions"] = solutions
+    return record
 
 
 class DropReport:

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from core import interfaces as F
 from core.base_rollout import RolloutEngine
 from core.registry import register
 from generation.import_utils import is_vllm_available
@@ -238,6 +239,22 @@ class VllmRolloutEngine(RolloutEngine):
             response_texts=response_texts,
             num_generations=n,
         )
+
+        # 标准 answer 由 prompt 侧数据带进来（GSM8K 式 {"prompt", "solutions"}），
+        # 引擎只做搬运：按组展开写 F.SOLUTIONS，ruled scorer 的 requires 才能过。
+        # tool_agent 的注释是同一契约：「标准答案由 prompt 侧带进来」。
+        has_solution = [
+            isinstance(p, dict) and p.get("solutions") is not None for p in prompts
+        ]
+        if any(has_solution):
+            if not all(has_solution):
+                raise ValueError(
+                    "prompt 记录必须统一携带 solutions（全部带或全部不带），"
+                    f"收到 {sum(has_solution)}/{len(prompts)} 条带答案"
+                )
+            batch[F.SOLUTIONS] = [
+                str(p["solutions"]) for p in prompts for _ in range(n)
+            ]
 
         if self._want_backend_logprobs and logprobs is not None:
             sampled = self._sampled_logprobs(completion_ids, logprobs, logprob_token_ids)

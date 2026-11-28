@@ -92,7 +92,13 @@ def _from_hub(source: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         from datasets import load_dataset
 
-        ds = load_dataset(repo, split=split)
+        # 有的 repo 有多个配置（如 openai/gsm8k 的 "main"），必须显式指定
+        name = source.get("config")
+        ds = (
+            load_dataset(repo, name, split=split)
+            if name
+            else load_dataset(repo, split=split)
+        )
     except Exception as exc:  # noqa: BLE001 — 网络/仓库/没装 datasets 都算「这个源不可用」
         hf_error = exc
         logger.warning("从 HuggingFace 下载数据集 %s 失败：%s", repo, exc)

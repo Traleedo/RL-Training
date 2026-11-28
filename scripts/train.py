@@ -56,6 +56,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="每步采样多少条 prompt；--dataset 默认 8，--prompts 默认全部",
     )
+    parser.add_argument(
+        "--system-prompt",
+        default=None,
+        help="垫在数据消息最前面的 system prompt（数据没带 system 时生效）。"
+        "ruled_based_math_reward 需要 <think>/<answer> 格式，务必配一个",
+    )
     parser.add_argument("--data", default=None, help="离线配置的数据集路径（覆盖 data.path）")
     parser.add_argument(
         "--steps",
@@ -159,7 +165,7 @@ def build_prompt_sampler(args: argparse.Namespace, cfg):
         source_desc = args.prompts or "内置示例 prompt"
         limit = None
 
-    pool = PromptPool(source, limit=limit)
+    pool = PromptPool(source, system_prompt=args.system_prompt, limit=limit)
     sampler = PromptSampler(
         pool.items, per_step=per_step, shuffle=True, seed=int(cfg.trainer.seed)
     )

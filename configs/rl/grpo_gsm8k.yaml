@@ -1,0 +1,49 @@
+# GRPO × GSM8K：ruled scorer 的数学 RL 起跑配置。
+#
+# 与 grpo.yaml（hf_reward_model + qwen3-0.6b）的差异：
+# - rollout 换 vLLM colocate（技术路线第 2 步的实测线）；
+# - scorer 换 ruled_based_math_reward —— 不需要奖励模型，
+#   model/qwen2.5-0.5b.yaml 里继承来的 reward_model 块不会被消费；
+# - 数据走 scripts/prepare_gsm8k.py 产出的 data/gsm8k_prompts.jsonl，
+#   标准答案在记录里（solutions），由引擎写进 F.SOLUTIONS。
+#
+# system prompt 用 --system-prompt 从命令行给（scorer 的 format 奖励
+# 要求严格的 <think>/<answer> 模板，没有它奖励信号几乎全是噪声）。
+#
+# 起跑命令见 scripts/prepare_gsm8k.py 文档或 README。
+
+defaults: [../base, ../model/qwen2.5-0.5b]
+
+rollout:
+  type: vllm
+  mode: colocate
+  logprob_source: vllm
+  weight_sync: tensor
+  num_generations: 8          # 组内样本数，>= 2 才有组内方差
+  max_new_tokens: 512
+  temperature: 1.0
+  top_p: 1.0
+  gpu_memory_utilization: 0.25
+  enable_sleep_mode: true     # 训练期把 vLLM 显存卸掉，0.5B + 3090 也宽裕
+
+reward:
+  scorer:
+    type: ruled_based_math_reward
+  processors:
+    - type: group_normalize
+
+algorithm:
+  advantage:
+    type: broadcast
+
+  losses:
+    - type: policy_gradient
+      weight: 1.0
+      reduction: seq_mean
+    - type: kl_k3
+      weight: 1.0
+      coef: 0.01
+
+  epochs: 2
+  # 等于 num_generations，保证每个 mini-batch 恰好是一整组。
+  mini_batch_size: 8
