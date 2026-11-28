@@ -1,0 +1,48 @@
+[33mcommit a535d74f44f221b0ab2b77b309f899bfb2f5c6e1[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Sun Oct 18 12:10:30 2026 +0800
+
+    reward model template
+
+[33mcommit 8ebbd3d079b99a750af1ad25650138bdeaa07f37[m
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Sat Oct 17 12:13:21 2026 +0800
+
+    prepare to train
+
+[33mcommit a00b92afcf195426d3b4c72d3347afe1871029c4[m
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Mon Oct 5 11:22:07 2026 +0800
+
+    offline trainer builded and overall improvement
+
+[33mcommit e88c35d7060813e6f595257dd2686a8a872704ee[m
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Sun Oct 4 15:29:41 2026 +0800
+
+    more model
+
+[33mcommit 647dce699a61f75ab472aa16cc6bea68de0098f5[m
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Sat Oct 3 13:06:55 2026 +0800
+
+    more stable algorithm and model
+
+[33mcommit 2ce80bf8c0ea23549dd1c5985d90d15973007ac7[m
+Merge: 19c9304 2e55ad4
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Fri Oct 2 21:12:52 2026 +0800
+
+    Basic Infracture For RL
+
+[33mcommit 2e55ad401a5d9d7761915d8220701e8db40491bd[m[33m ([m[1;32mmaster[m[33m)[m
+Author: 陈楚霖 <zxccl123456@outlook.com>
+Date:   Fri Oct 2 20:53:47 2026 +0800
+
+    Basic Infrature for RL
+
+[33mcommit 19c9304be86c89a7a84ae8b5d5841b8b0b304249[m
+Author: Traleedo <zxccl123456@outlook.com>
+Date:   Tue Sep 29 12:23:48 2026 +0800
+
+    Initial commit

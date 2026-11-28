@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import warnings
 from typing import Any, Iterable, Sequence
-
 import torch
 
 from core import interfaces as F
@@ -13,7 +12,6 @@ __all__ = ["Batch"]
 
 class Batch:
     """统一批次容器。参见模块文档了解设计意图与方法语义。"""
-
     __slots__ = ("tensors", "non_tensors", "meta", "frozen")
 
     def __init__(
@@ -29,21 +27,14 @@ class Batch:
         self.frozen: set[str] = set(frozen or ())
         self._check_invariants()
 
-    # ==================================================================
-    # 不变量
-    # ==================================================================
     def _check_invariants(self) -> None:
         """检查三条不变量。所有组件都可以依赖它们成立。"""
-        # 类型检查放在取 shape 之前 —— 否则塞一个 list 进来会报
-        # AttributeError: 'list' object has no attribute 'shape'，
-        # 而真正的原因（放错了 dict）就被掩盖了。
         for key, value in self.tensors.items():
             if not isinstance(value, torch.Tensor):
                 raise TypeError(
                     f"tensors[{key!r}] 应为 torch.Tensor，收到 {type(value).__name__}。"
                     f"非张量数据请放进 non_tensors。"
                 )
-
         lengths = {k: v.shape[0] for k, v in self.tensors.items()}
         for key, length in self.non_tensors.items():
             lengths[f"non_tensors[{key}]"] = len(length)
@@ -53,7 +44,6 @@ class Batch:
                 f"Batch 内各字段的 batch 维长度不一致：{lengths}。"
                 f"（tensors 与 non_tensors 必须等长）"
             )
-
     def _check_writable(self, key: str) -> None:
         if key in self.frozen:
             raise KeyError(
@@ -62,10 +52,6 @@ class Batch:
                 f"（尤其是 rollout_logprobs）不会被后续相位覆盖。\n"
                 f"当前已冻结：{sorted(self.frozen)}"
             )
-
-    # ==================================================================
-    # 基本访问
-    # ==================================================================
     def __len__(self) -> int:
         if self.tensors:
             return next(iter(self.tensors.values())).shape[0]
@@ -128,9 +114,6 @@ class Batch:
     def get_metrics(self) -> dict[str, float]:
         return dict(self.meta.get(F.METRICS, {}))
 
-    # ==================================================================
-    # 行选择（一律返回拷贝，避免父子 batch 别名污染）
-    # ==================================================================
     def select(self, idx: torch.Tensor | Sequence[int] | slice) -> "Batch":
         """按 dim0 选行。返回**拷贝**，因此改子 batch 不会影响父 batch。"""
         index = self._normalize_index(idx)
@@ -173,17 +156,7 @@ class Batch:
             )
         expanded = keep.to("cpu").repeat_interleave(group_size)
         return self.filter(expanded)
-
-    # ==================================================================
-    # 复制与拼接
-    # ==================================================================
     def repeat_interleave(self, repeats: int, dim: int = 0) -> "Batch":
-        """行 i 连续复制 ``repeats`` 次：``[a, b] -> [a, a, b, b]``。
-
-        这正是 ``num_generations`` 的语义，也是组采样必须遵守的行序：
-        组是连续块，于是 ``group_index = row_index // n``，
-        ``group_by_prompt`` 退化成一次廉价切片。
-        """
         if dim != 0:
             raise NotImplementedError("目前只支持沿 batch 维（dim=0）复制")
         if repeats < 1:
@@ -196,10 +169,6 @@ class Batch:
         return Batch(tensors, non_tensors, dict(self.meta), self.frozen)
 
     def repeat(self, n: int) -> "Batch":
-        """整体平铺 ``n`` 次：``[a, b] -> [a, b, a, b]``。
-
-        注意与 ``repeat_interleave`` 的区别 —— 这个会打乱分组，组采样要用前者。
-        """
         if n < 1:
             raise ValueError(f"n 必须 >= 1，收到 {n}")
         tensors = {
@@ -210,11 +179,6 @@ class Batch:
 
     @classmethod
     def concat(cls, batches: Sequence["Batch"], *, strict: bool = True) -> "Batch":
-        """按行拼接多个 batch。
-
-        ``strict=True`` 要求字段集合完全一致（DAPO 过滤后回并的场景）；
-        ``False`` 时取字段交集，独有字段被丢弃并 warning。
-        """
         batches = [b for b in batches if b is not None]
         if not batches:
             raise ValueError("concat 收到空的 batch 列表")
@@ -247,10 +211,6 @@ class Batch:
         out = cls(tensors, non_tensors, meta, frozen)
         out._check_invariants()
         return out
-
-    # ==================================================================
-    # 分组
-    # ==================================================================
     def group_ids(self, group_size: int) -> torch.Tensor:
         """生成 ``[B]`` 的组编号：``arange(G).repeat_interleave(n)``。"""
         n = len(self)
@@ -261,10 +221,6 @@ class Batch:
         return torch.arange(n // group_size).repeat_interleave(group_size)
 
     def group_view(self, tensor: torch.Tensor, group_size: int) -> torch.Tensor:
-        """把 ``[B, ...]`` reshape 成 ``[G, n, ...]``，用于组内 mean/std。
-
-        在残缺的组上调用会直接抛错（快速失败），而不是给出错误的统计量。
-        """
         if tensor.shape[0] != len(self):
             raise ValueError(
                 f"张量首维 {tensor.shape[0]} 与 batch 维 {len(self)} 不一致"
@@ -278,11 +234,6 @@ class Batch:
         return tensor.reshape(-1, group_size, *tensor.shape[1:])
 
     def group_by_prompt(self, group_size: int | None = None) -> list["Batch"]:
-        """切成 ``G`` 个子 batch，每个是一组同 prompt 的采样。
-
-        优先走连续块快路径（rollout 契约保证的行序）；如果检测到 ``group_ids``
-        不是连续块（例如某个 processor 打乱过顺序），退化为按 id 散射分组。
-        """
         n = int(group_size if group_size is not None else self.meta.get(F.NUM_GENERATIONS, 1))
         if n < 1:
             raise ValueError(f"group_size 必须 >= 1，收到 {n}")
@@ -313,9 +264,6 @@ class Batch:
         # 没有 group_ids：按 rollout 契约假定是连续块
         return [self.select(slice(g * n, (g + 1) * n)) for g in range(n_groups)]
 
-    # ==================================================================
-    # 切分
-    # ==================================================================
     def split(
         self,
         size: int | Sequence[int],
@@ -324,15 +272,6 @@ class Batch:
         seed: int | None = None,
         drop_last: bool = False,
     ) -> list["Batch"]:
-        """切成若干 mini-batch。
-
-        ``size`` 是 int 时表示每块大小（最后一块可能更小，除非 ``drop_last``）；
-        是序列时表示各块长度，总和必须等于 batch 维。
-
-        ``shuffle`` 会**打断分组**。这本身无害（组内统计已在 advantage 相位算完），
-        但如果 ``num_generations > 1`` 且不能整除，会打 warning —— 因为那时候
-        有人在 mini-batch 上做组内统计的话会拿到残缺的组。
-        """
         total = len(self)
         if total == 0:
             return []
@@ -384,24 +323,6 @@ class Batch:
         drop_last: bool = False,
         group_size: int | None = None,
     ) -> list["Batch"]:
-        """切成若干 mini-batch，**保证同一组的所有行落在同一块里**。
-
-        与 ``split`` 的唯一区别是打乱的粒度：这里打乱的是**组**，组内的行序
-        （以及组本身是不是连续块）原样保留。
-
-        为什么成对数据非它不可
-        ----------------------
-        DPO 的损失是 ``−log σ(β(Δ_w − Δ_l))`` —— 一个对必须在同一次前向里。
-        ``split(shuffle=True)`` 按行打乱，会把一个对切到两个 mini-batch 里，
-        那半个对算不出损失。而失败的方式有两种，都很糟：
-
-        - 直接报错（``group_view`` 在残缺组上会抛错）—— 还算好的；
-        - 更糟：如果实现成「切散了也照算」，损失会基于两个**不相干的**样本，
-          梯度方向随机，而 loss 曲线照样好看。
-
-        ``size % group_size != 0`` 直接报错而不是向下取整 —— 后者是「丢掉半个对」，
-        静默的那种。
-        """
         total = len(self)
         if total == 0:
             return []
@@ -438,13 +359,6 @@ class Batch:
         if remainder and not drop_last:
             # remainder 一定是 n 的整数倍：total 与 size 都是
             sizes.append(remainder)
-
-        # 先按组重排，再展开成**行**序号。
-        #
-        # 注意 group_order 里存的是**组号**不是行号：组 g 的行是
-        # ``g*n .. g*n+n-1``。直接 ``group_order.repeat_interleave(n)`` 会把组号
-        # 当成行号用 —— 每组只取到它的第一行，而结果看上去仍然「每组 n 行、
-        # 每组一个连续块」，所以不会报错，只会静默地训错数据。
         row_order = (
             group_order[:, None] * n + torch.arange(n)[None, :]
         ).reshape(-1)[: sum(sizes)]
@@ -462,9 +376,6 @@ class Batch:
             raise ValueError(f"batch 维 {len(self)} 不能被 {n} 均分")
         return self.split(len(self) // n)
 
-    # ==================================================================
-    # 设备 / 类型 / 梯度（就地修改）
-    # ==================================================================
     def to(self, device: torch.device | str, non_blocking: bool = False) -> "Batch":
         self.tensors = {
             k: v.to(device, non_blocking=non_blocking) for k, v in self.tensors.items()
@@ -497,15 +408,7 @@ class Batch:
             set(self.frozen),
         )
 
-    # ==================================================================
-    # 写保护与释放（就地修改）
-    # ==================================================================
     def freeze(self, keys: Iterable[str]) -> "Batch":
-        """把这些字段设为只读。之后任何写入都抛 KeyError。
-
-        在进入训练循环前对 ``FROZEN_BEFORE_TRAIN`` 调用，用于保证
-        rollout 时刻的量不会被后续相位覆盖。
-        """
         self.frozen.update(keys)
         return self
 
@@ -514,12 +417,6 @@ class Batch:
         return self
 
     def drop(self, *keys: str) -> "Batch":
-        """删除字段，释放显存。
-
-        显存不是「以后再优化」的问题，是第一次跑就会遇到的问题：
-        B=64 × n=8 × L=1024 时，光是中间张量就有十几个 GB。
-        典型用法是在 advantage 算完后丢掉用后即弃的 ``rollout_values``。
-        """
         for key in keys:
             self.tensors.pop(key, None)
             self.non_tensors.pop(key, None)
@@ -527,9 +424,6 @@ class Batch:
             self.frozen.discard(key)
         return self
 
-    # ==================================================================
-    # 构造
-    # ==================================================================
     @classmethod
     def from_prompts(cls, prompts: Sequence[str], **meta: Any) -> "Batch":
         """从裸 prompt 字符串构造一个还没有张量的 batch。"""
@@ -550,23 +444,6 @@ class Batch:
         num_generations: int = 1,
         pad_token_id: int = 0,
     ) -> "Batch":
-        """把「变长的 prompt + 变长的生成结果」拼成对齐的批次。
-
-        **这是全仓库唯一决定 response_mask 对齐方式的地方。**
-        对齐规则（左 padding）：
-
-        - prompt 左侧补 pad，使所有 prompt 右对齐 -> 生成从同一列继续
-        - response 右侧补 pad，长度取本批最大值
-        - ``attention_mask`` 在真实 token 上为 1，pad 上为 0
-        - ``response_mask`` 只在生成的 token 上为 1，pad 上为 0
-
-        因为 prompt 是左 padding 的，所有 response token 都在 ``i >= Lp`` 的位置，
-        而 ``gather_token_logprobs`` 在位置 0 填的 0 永远不会落在 response 里 ——
-        两个约定正好互相接上。
-
-        调用方必须保证行序等价于 ``repeat_interleave(prompts, num_generations)``，
-        组是连续块。``group_ids`` 会按这个契约写入。
-        """
         n = len(prompt_ids)
         if len(response_ids) != n:
             raise ValueError(

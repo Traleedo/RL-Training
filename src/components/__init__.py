@@ -8,10 +8,11 @@ from components import (
     losses,
     processors,
     scorers,
+    tools,
 )
 
 
-import models  
+import models
 __all__ = [
     "losses",
     "advantages",
@@ -20,5 +21,6 @@ __all__ = [
     "processors",
     "loggers",
     "checkpointers",
+    "tools",
     "models",
 ]

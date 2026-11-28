@@ -82,6 +82,45 @@ def _apply_rlimits() -> None:  # pragma: no cover - runs in child process
         pass  # some rlimits may not be raisable in the current context
 
 
+def _child_env(workdir: Path) -> dict[str, str]:
+    """子进程环境：白名单，不继承父进程。
+
+    必须清空父环境——否则服务端的 ``SANDBOX_TOKEN``、云厂商凭证会漏进
+    模型可执行的代码里。但白名单不能只有 PATH：
+
+    Windows 上缺 ``SYSTEMROOT`` 时，Python 解释器连启动都做不到，
+    会直接打 ``Fatal Python error: _Py_HashRandomization_Init: failed to
+    get random numbers``（``os.urandom`` 靠它定位 advapi32/cryptbase），
+    进程 exit 1 且**一行代码都没跑**。这种失败最容易被误判成"模型代码
+    写错了"——所以按平台补齐，而不是一刀切。
+    """
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONIOENCODING": "utf-8",
+        # 临时目录也指向本次的 workdir，跑完一起删
+        "HOME": str(workdir),
+        "TMPDIR": str(workdir),
+        "TEMP": str(workdir),
+        "TMP": str(workdir),
+        # cap BLAS thread pools: every thread counts toward the
+        # pids budget and small models don't benefit from >2
+        "OPENBLAS_NUM_THREADS": "2",
+        "OMP_NUM_THREADS": "2",
+        "MKL_NUM_THREADS": "2",
+        "NUMEXPR_NUM_THREADS": "2",
+    }
+    if os.name == "nt":
+        # SYSTEMROOT 决定解释器能否启动；PROCESSOR_* 决定
+        # platform.machine() 是否有值（缺了就返回空串，模型据此判断
+        # 架构时会拿到空结果）。
+        for key in ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
+                    "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER"):
+            value = os.environ.get(key)
+            if value is not None:
+                env[key] = value
+    return env
+
+
 def _truncate(text: str) -> str:
     if len(text) <= MAX_OUTPUT_CHARS:
         return text
@@ -108,12 +147,7 @@ async def _execute(code: str, run_timeout: int, stdin: str) -> RunResult:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             preexec_fn=_apply_rlimits if os.name == "posix" else None,
-            env={"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8",
-                 "HOME": str(workdir), "TMPDIR": str(workdir),
-                 # cap BLAS thread pools: every thread counts toward the
-                 # pids budget and small models don't benefit from >2
-                 "OPENBLAS_NUM_THREADS": "2", "OMP_NUM_THREADS": "2",
-                 "MKL_NUM_THREADS": "2", "NUMEXPR_NUM_THREADS": "2"},
+            env=_child_env(workdir),
         )
         try:
             out, err = await asyncio.wait_for(

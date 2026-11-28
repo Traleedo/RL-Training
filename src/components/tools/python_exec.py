@@ -58,16 +58,27 @@ class PythonExecTool(BaseTool):
     填进 ``parameters["code"]``，两种风格因此共用同一个工具实现。
     """
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict | None = None, **kwargs):
+        # 两种构造方式都要支持：
+        #   - ``registry.build("tool", cfg)`` 走 ``cls(**cfg)``，参数是关键字；
+        #   - 测试里直接 ``PythonExecTool({...})``，参数是一个 dict。
+        cfg = {**(config or {}), **kwargs}
+        if "sandbox_url" not in cfg:
+            raise KeyError(
+                "python_exec 需要 sandbox_url（或 rollout.sandbox_url 兜底）。"
+                f"收到的键：{sorted(cfg)}"
+            )
         super().__init__("python_exec",
                          description="Execute Python code and return stdout/stderr")
-        self._timeout = int(config.get("run_timeout", 10))
+        self._timeout = int(cfg.get("run_timeout", 10))
         self._client = SandboxClient(
-            config["sandbox_url"],
+            cfg["sandbox_url"],
             run_timeout=self._timeout,
-            token=config.get("token") or None,
-            max_retries=int(config.get("max_retries", 2)),
-            backoff_base=float(config.get("backoff_base", 0.3)),
+            token=cfg.get("token") or None,
+            max_retries=int(cfg.get("max_retries", 2)),
+            backoff_base=float(cfg.get("backoff_base", 0.3)),
+            max_concurrency=int(cfg.get("max_concurrency", 32)),
+            max_output_chars=int(cfg.get("max_output_chars", 4000)),
         )
         self._opened = False
         self._open_lock = asyncio.Lock()
@@ -79,6 +90,13 @@ class PythonExecTool(BaseTool):
             if not self._opened:
                 await self._client.open()
                 self._opened = True
+
+    async def close(self) -> None:
+        """关掉底层 HTTP session（rollout 引擎 close 时调用）。幂等。"""
+        async with self._open_lock:
+            if self._opened:
+                await self._client.close()
+                self._opened = False
 
     def get_openai_schema(self) -> OpenAIFunctionToolSchema:
         """发给模型的工具说明。description 是 prompt 的一部分，不是注释。"""

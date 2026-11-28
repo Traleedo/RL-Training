@@ -146,14 +146,15 @@ def _collect_hub_rows(ds: Any, field: str | None, name: str, origin: str) -> lis
     return rows
 
 
-def _from_memory(records: Any) -> list[dict[str, Any]]:
+def _from_memory(records: Any) -> list[Any]:
+    """memory 来源：测试正门 / 调用方注入。
+
+    dict 逐个浅拷贝（保护调用方的类级共享数据）；str 等其他形态原样
+    放行 —— prompt-only 的合法输入就有裸字符串（jsonl 里一行 ``"A"``
+    解析出来也是 str），语义归一与 fail-fast 归 L2 的 normalize。
+    """
     if records is None:
         raise ValueError("memory 来源缺 records 字段")
     if isinstance(records, dict):                          # 允许传 {"records": ...} 的外壳
         records = records.get("records")
-    rows = []
-    for index, row in enumerate(records):
-        if not isinstance(row, dict):
-            raise ValueError(f"memory records[{index}] 应为 dict，收到 {type(row).__name__}")
-        rows.append(dict(row))                             # 拷贝，保护调用方的类级共享数据
-    return rows
+    return [dict(row) if isinstance(row, dict) else row for row in records]

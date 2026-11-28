@@ -6,9 +6,9 @@ from typing import Any
 # interfaces 必须最先导入：其他子模块会 `from core import interfaces as F`
 from core import interfaces, registry
 
-#: 名字 -> 定义它的子模块。命中后才真正 import 那个子模块。
+#lazy_load
 _LAZY: dict[str, str] = {
-    # 张量容器与算子（需要 torch）
+    # 张量容器与算子
     "Batch": "core.batch",
     "gather_token_logprobs": "core.tensor_ops",
     "masked_mean": "core.tensor_ops",
@@ -39,6 +39,15 @@ _LAZY: dict[str, str] = {
     "Logger": "core.base_logger",
     "Checkpointer": "core.base_checkpoint",
     "TrainerState": "core.base_checkpoint",
+    # 工具契约与沙箱客户端
+    "BaseTool": "core.base_tool",
+    "OpenAIFunctionToolSchema": "core.base_tool",
+    "OpenAIFunctionSchema": "core.base_tool",
+    "ToolResult": "core.base_tool",
+    "ToolStatus": "core.base_tool",
+    "SandboxClient": "core.sandbox_client",
+    "RunResult": "core.sandbox_client",
+    "SandboxAuthError": "core.sandbox_client",
 }
 
 __all__ = [
@@ -76,6 +85,15 @@ __all__ = [
     "Logger",
     "Checkpointer",
     "TrainerState",
+    # 工具契约与沙箱客户端
+    "BaseTool",
+    "OpenAIFunctionToolSchema",
+    "OpenAIFunctionSchema",
+    "ToolResult",
+    "ToolStatus",
+    "SandboxClient",
+    "RunResult",
+    "SandboxAuthError",
 ]
 
 
@@ -84,7 +102,7 @@ def __getattr__(name: str) -> Any:
     if module_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(importlib.import_module(module_name), name)
-    globals()[name] = value  # 缓存，后续访问不再走 __getattr__
+    globals()[name] = value  # cache
     return value
 
 

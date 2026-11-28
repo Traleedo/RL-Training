@@ -46,15 +46,26 @@ class HFFrozenReference(Reference):
         return self._model
 
     def logprobs(self, batch: Batch) -> Batch:
-        """前向，写 **detached** 的 ``ref_logprobs``。"""
+        """前向，写 **detached** 的 ``ref_logprobs``。
+
+        设备适配在这里做而不是指望调用方：trainer 的调用顺序是
+        「reference 先算（此时 batch 还在 CPU）→ 再 freeze + 上卡」，
+        因为 ``ref_logprobs`` 在 ``FROZEN_BEFORE_TRAIN`` 里，freeze 之后
+        就写不进去了。所以输入先搬到模型设备，结果写回 batch 原设备 ——
+        后续 ``batch.to(device)`` 会把它一起带走，两次搬运都发生在
+        no_grad 里，没有额外开销。
+        """
         batch.require(F.INPUT_IDS, F.ATTENTION_MASK, who="HFFrozenReference")
+        model_device = next(self._model.parameters()).device
+        input_ids = batch[F.INPUT_IDS].to(model_device)
+        attention_mask = batch[F.ATTENTION_MASK].to(model_device)
         with torch.no_grad():
             outputs = self._model(
-                input_ids=batch[F.INPUT_IDS],
-                attention_mask=batch[F.ATTENTION_MASK],
+                input_ids=input_ids,
+                attention_mask=attention_mask,
             )
-            logprobs = gather_token_logprobs(outputs.logits, batch[F.INPUT_IDS])
-        batch[F.REF_LOGPROBS] = logprobs.detach()
+            logprobs = gather_token_logprobs(outputs.logits, input_ids)
+        batch[F.REF_LOGPROBS] = logprobs.detach().to(batch[F.INPUT_IDS].device)
         return batch
 
     # ------------------------------------------------------------------

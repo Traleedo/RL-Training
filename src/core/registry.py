@@ -2,15 +2,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from typing import Any, TypeVar
-
 from omegaconf import OmegaConf
 
 __all__ = ["register", "build", "get", "list_registered", "categories", "is_registered"]
 
-#: category -> {name -> class}
 _REGISTRY: dict[str, dict[str, type]] = defaultdict(dict)
 
-#: 合法的 category 清单。写错 category 是最常见的低级错误，提前拦住。
 _VALID_CATEGORIES = (
     "rollout",
     "scorer",
@@ -24,9 +21,9 @@ _VALID_CATEGORIES = (
     "reference",
     "logger",
     "checkpointer",
+    "tool",
 )
 
-#: 报错时附带的排查提示。使用者 90% 的「未注册」是因为忘了扇出 import。
 _SCAN_HINT = (
     "提示：只有被 import 过的实现才会出现在注册表里。"
     "如果你刚新增了组件，请确认已在 src/components/__init__.py（或其子包的 "

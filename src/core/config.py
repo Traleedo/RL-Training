@@ -1,7 +1,5 @@
 from __future__ import annotations
-
 from pathlib import Path
-
 from omegaconf import DictConfig, OmegaConf
 
 __all__ = [
@@ -14,13 +12,9 @@ __all__ = [
     "CONFIG_SUBDIRS",
     "ALGORITHM_SUBDIRS",
 ]
-
-#: 在 configs/ 下按顺序搜索**任意**配置名的子目录。空串 = 根目录。
 CONFIG_SUBDIRS = ("rl", "model", "")
-
-#: 可运行的**算法**配置所在的子目录（不含 model/ —— 那是基座，不是算法）。
 ALGORITHM_SUBDIRS = ("rl", "")
-
+_NOT_AN_ALGORITHM = {"base"}
 
 def load_config(path: str | Path, _stack: tuple[Path, ...] = ()) -> DictConfig:
     resolved = Path(path).resolve()
@@ -49,10 +43,6 @@ def load_config(path: str | Path, _stack: tuple[Path, ...] = ()) -> DictConfig:
     return OmegaConf.merge(merged, own)
 
 
-#: configs/ 下不是「算法配置」的名字。base 是被继承的公共块，model/ 是基座。
-_NOT_AN_ALGORITHM = {"base"}
-
-
 def find_config(name: str, root: str | Path) -> Path:
     root = Path(root)
 
@@ -63,8 +53,6 @@ def find_config(name: str, root: str | Path) -> Path:
         with_suffix = candidate.with_suffix(".yaml")
         if with_suffix.exists():
             return with_suffix
-
-    # 名字里已经带了子目录（``rl/ppo``）时直接拼，否则按 CONFIG_SUBDIRS 搜。
     if candidate.parent != Path("."):
         path = root / f"{candidate}.yaml"
         if path.exists():

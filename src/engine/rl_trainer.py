@@ -392,4 +392,7 @@ class RLTrainer(Trainer):
             out["rollout/advantage_std"] = float(
                 batch[F.ADVANTAGES][batch[F.RESPONSE_MASK].bool()].std()
             ) if batch[F.RESPONSE_MASK].sum() > 1 else 0.0
+        # rollout 引擎自己上报的诊断量（tool_agent 的 calls_per_traj /
+        # no_code_rate / infra_rate 等）。其它引擎不写这个键，退化成空字典。
+        out.update(batch.get_metrics())
         return out

@@ -1,0 +1,71 @@
+
+defaults: [../base, ../model/qwen3-0.6b]
+
+# agentic RL：模型自己写围栏代码 → 远端沙箱执行 → 观测回灌 → 继续，
+# 直到它给出不带围栏的最终答案或撞上预算。
+#
+# 与单轮配置的差别只有这一个 rollout 块 —— 训练循环、损失、优势全都不变。
+# 这也是「agentic 不是新算法，只是多了一段环境交互」的工程证明。
+rollout:
+  type: tool_agent
+  # 轨迹内是串行的（第 n 轮依赖第 n-1 轮的观测），靠 num_generations 拿方差。
+  num_generations: 4
+  max_new_tokens: 256
+  temperature: 1.0
+  top_p: 1.0
+
+  # ---- 多轮 ---------------
+  max_turns: 4
+  # prompt + 所有轮次的总长上限。超过就截断（该轨迹仍参与训练，
+  # 但 tool/truncated_rate 会上去 —— 这个指标持续走高说明预算给小了）。
+  max_total_tokens: 2048
+  # 单次工具调用的墙钟预算。必须比沙箱自己的 run_timeout 宽，
+  # 否则会出现「沙箱还在跑、外层已经判超时」。
+  max_tool_seconds: 20
+  # 剩余预算低于这个值就不再开新一轮（开一轮必然写不完）。
+  min_new_tokens: 8
+
+  code_tool: python_exec
+  # 观测消息用 role="tool"。模板不支持 tool 角色时引擎会自动降级成
+  # role="user" + "Observation:" 前缀（启动时探测一次，不是运行中才发现）。
+  observation_role: tool
+
+  # tools 里没写 sandbox_url 时的兜底地址 —— 换机器只改这一行。
+  # 远端沙箱见 docs/sandbox-setup.md；本机冒烟用 scripts/mini_sandbox.py。
+  sandbox_url: http://127.0.0.1:8080
+
+  tools:
+    - type: python_exec
+      # 沙箱内单次执行上限（秒）。比 max_tool_seconds 小是刻意的：
+      # 内层先超时，模型能拿到「你跑太久了」这句话；外层超时只能整条丢掉。
+      run_timeout: 10
+      max_retries: 2
+      # 回灌给模型的观测长度上限（头尾各留一半）。不截断的话一次
+      # print(大矩阵) 就能把上下文吃光，而且每轮都在长。
+      max_output_chars: 4000
+      max_concurrency: 32
+
+reward:
+  # 注意：ruled_based_math_reward 需要 batch 里有 F.SOLUTIONS，而当前的
+  # prompt 通路还不带标准答案（见 README 的「agentic RL」一节）。
+  # 在 solutions 打通之前，agentic 配置沿用奖励模型这条路。
+  scorer:
+    type: hf_reward_model
+  processors:
+    - type: group_normalize
+
+algorithm:
+  advantage:
+    type: broadcast
+
+  losses:
+    - type: policy_gradient
+      weight: 1.0
+      reduction: token_mean
+    - type: kl_k3
+      weight: 1.0
+      coef: 0.01
+
+  epochs: 2
+  # 等于 num_generations：每个 mini-batch 恰好是一整组。
+  mini_batch_size: 4
