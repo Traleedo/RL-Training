@@ -15,6 +15,11 @@ from __future__ import annotations
 
 import logging
 
+from models.tool_agent_rollout import ToolAgentRolloutEngine
+# vllm 引擎的模块级依赖有可用性守卫：没装 vllm 也能安全导入，
+# 只是实例化时会给出明确报错。
+from models.rollout_vllm import VllmRolloutEngine
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -44,6 +49,8 @@ __all__ = [
     "HFFrozenReference",
     "HFRolloutEngine",
     "HFOutcomeRewardScorer",
+    "ToolAgentRolloutEngine",
+    "VllmRolloutEngine",
     "load_causal_lm",
     "load_tokenizer",
     "load_value_model",

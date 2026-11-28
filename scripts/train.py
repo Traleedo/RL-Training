@@ -34,7 +34,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--prompts",
         default=None,
-        help="RL 的本地 prompt 文件（每行一个）。与 --dataset 二选一",
+        help="RL 的本地 prompt 文件（jsonl/json/csv，行内字段 prompt/question/"
+        "instruction/text 或唯一字符串字段）。与 --dataset 二选一",
     )
     parser.add_argument(
         "--dataset",
@@ -129,33 +130,43 @@ def build_prompt_sampler(args: argparse.Namespace, cfg):
     **整个列表**一次送进 rollout。下载来的数据集动辄几万条，一次生成会直接
     OOM —— 「数据集大小」与「每步 batch」必须是两个量。
     """
-    from data.prompts import PromptSampler, load_prompt_dataset, read_prompt_file
+    from data.prompts import DATASET_ALIASES, PromptPool, PromptSampler, hub_source
 
     if args.prompts and args.dataset:
         raise ValueError("--prompts 与 --dataset 只能二选一")
 
     if args.dataset:
-        prompts = load_prompt_dataset(
+        source = hub_source(
             args.dataset,
             split=args.dataset_split,
             field=args.prompt_field,
-            limit=args.dataset_limit,
         )
         # 下载来的池子通常很大；不指定时每步只取 8 条。
         per_step = args.prompts_per_step or 8
-        source = f"数据集 {args.dataset}"
+        source_desc = f"数据集 {args.dataset}"
+        limit = args.dataset_limit
     else:
-        prompts = (
-            read_prompt_file(args.prompts) if args.prompts else list(DEFAULT_PROMPTS)
+        source = (
+            {"type": "file", "path": args.prompts}
+            if args.prompts
+            else {
+                "type": "memory",
+                "records": [{"prompt": p} for p in DEFAULT_PROMPTS],
+            }
         )
         # 本地文件保持旧行为：不传 --prompts-per-step 就整份送进 rollout。
         per_step = args.prompts_per_step
-        source = args.prompts or "内置示例 prompt"
+        source_desc = args.prompts or "内置示例 prompt"
+        limit = None
 
+    pool = PromptPool(source, limit=limit)
     sampler = PromptSampler(
-        prompts, per_step=per_step, shuffle=True, seed=int(cfg.trainer.seed)
+        pool.items, per_step=per_step, shuffle=True, seed=int(cfg.trainer.seed)
     )
-    return source, sampler
+    if pool.report.total:
+        print(f"  prompt 池丢弃了 {pool.report.total} 条：{dict(pool.report.counts)}")
+    _ = DATASET_ALIASES  # 别名经 hub_source 生效
+    return source_desc, sampler
 
 
 def main(argv: list[str] | None = None) -> int:

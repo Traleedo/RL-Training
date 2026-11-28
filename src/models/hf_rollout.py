@@ -10,6 +10,7 @@ from core.base_rollout import RolloutEngine
 from core.batch import Batch
 from core.registry import register
 from core.tensor_ops import gather_token_logprobs
+from models.rollout_common import prompt_display_text
 
 __all__ = ["HFRolloutEngine"]
 
@@ -42,14 +43,21 @@ class HFRolloutEngine(RolloutEngine):
         self.do_sample = bool(do_sample)
         self.recompute_logprobs = bool(recompute_logprobs)
 
-    def _format_prompt(self, prompt: str) -> str:
-        """把裸 instruction 包进 chat 模板（带生成引导），供 instruct 模型生成。
+    def _format_prompt(self, prompt: str | dict) -> str:
+        """把 prompt 包进 chat 模板（带生成引导），供 instruct 模型生成。
 
-        只影响「喂给模型」的文本；``PROMPT_TEXTS`` 仍存原始 instruction，
-        打分器会拿它和 response 重新拼 ``[user, assistant]`` 对话。
+        裸 instruction 包成单轮 user；``normalize_prompt_only`` 的 dict 记录
+        原样保留多轮 role 结构。只影响「喂给模型」的文本；``PROMPT_TEXTS``
+        仍存原始 instruction（``prompt_display_text``），打分器会拿它和
+        response 重新拼 ``[user, assistant]`` 对话。
         """
+        messages = (
+            prompt["messages"]
+            if isinstance(prompt, dict)
+            else [{"role": "user", "content": prompt}]
+        )
         return self.tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}],
+            messages,
             tokenize=False,
             add_generation_prompt=True,
         )
@@ -57,7 +65,7 @@ class HFRolloutEngine(RolloutEngine):
     # ------------------------------------------------------------------
     def generate(
         self,
-        prompts: list[str],
+        prompts: list[str | dict],
         *,
         num_generations: int | None = None,
         max_new_tokens: int | None = None,
@@ -81,6 +89,7 @@ class HFRolloutEngine(RolloutEngine):
         # instruction —— 打分器要拿原始 instruction + response 重新拼
         # [user, assistant] 对话喂给奖励模型，两边各用各的模板。
         formatted = [self._format_prompt(p) for p in expanded]
+        display_texts = [prompt_display_text(p) for p in expanded]
 
         device = next(self._model.parameters()).device
         encoded = self.tokenizer(
@@ -127,7 +136,7 @@ class HFRolloutEngine(RolloutEngine):
         batch = Batch.from_rollout(
             prompt_ids,
             response_ids,
-            prompt_texts=expanded,
+            prompt_texts=display_texts,
             response_texts=response_texts,
             num_generations=num_generations,
             pad_token_id=int(pad_token_id),

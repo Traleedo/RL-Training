@@ -8,7 +8,7 @@ trainer:
   kind: offline
 
 data:
-  type: jsonl_preference
+  type: preference
   path: data/preference_sample.jsonl
   # 一个样本 = 一个偏好对（chosen + rejected）。8 对就是 16 行。
   batch_size: 8

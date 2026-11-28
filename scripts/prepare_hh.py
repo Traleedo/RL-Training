@@ -1,10 +1,10 @@
-"""把 Anthropic HH-RLHF 转成本仓库 ``jsonl_preference`` 的格式（单轮）。
+"""把 Anthropic HH-RLHF 转成本仓库 ``preference`` 的格式（单轮）。
 
 HH 每条样本只有 ``chosen`` / ``rejected`` 两列，都是**完整多轮对话**字符串：
 
     \\n\\nHuman: 第一轮\\n\\nAssistant: 回复\\n\\nHuman: 第二轮\\n\\nAssistant: 回复
 
-偏好比较的是**最后一轮 assistant 回复**。本仓库的 ``jsonl_preference`` 要的是
+偏好比较的是**最后一轮 assistant 回复**。本仓库的 ``preference`` 要的是
 ``{prompt, chosen, rejected}``：prompt 会被当成**一条 user message** 送进
 ``apply_chat_template``（见 ``data/jsonl.py`` 的 ``_encode_prompt``），response
 单独编码并构成 ``response_mask``。所以这里做**单轮化**：

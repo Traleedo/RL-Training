@@ -8,7 +8,7 @@ trainer:
   kind: offline
 
 data:
-  type: jsonl_sft
+  type: sft
   path: data/sft_sample.jsonl
   batch_size: 8
   shuffle: true
