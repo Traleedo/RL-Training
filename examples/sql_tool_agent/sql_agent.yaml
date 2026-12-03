@@ -1,0 +1,78 @@
+# 注意：本文件已归入示例目录（self-contained 示例），defaults 相对本文件
+# 解析，所以要指回仓库的 configs/。
+defaults: [../../configs/base, ../../configs/model/qwen2.5-1.5b]
+
+# text-to-SQL agentic RL（Spider）：模型读 schema → 写 ```sql 围栏 → 沙箱
+# 执行 → 观测回灌 → 修正或作答。奖励 = gold SQL 与模型 SQL 在同一份种子库
+# 上的执行结果匹配（sql_execution_reward.py，就在本目录）。
+#
+# 数据：本目录 train_sql.jsonl（prepare_spider.py 产出，
+# prompt = DDL+样本值+问题，solutions = gold SQL，seed_file = 种子引用）。
+rollout:
+  type: tool_agent
+  # Spider 每题独立、无跨题依赖，组内方差全靠 num_generations。
+  num_generations: 8
+  max_new_tokens: 320
+  temperature: 1.0
+  top_p: 1.0
+
+  # ---- 生成后端 ---------------
+  # hf:   HFTurnBackend，采样 + 右填充重算 logprob（Windows 可跑）。
+  # vllm: VllmTurnBackend，采样端直接返回采样 logprob，重算整段消失；
+  #       prefix caching 让第 n+1 轮只 prefill 新增观测段（需 Linux + vllm）。
+  backend: hf
+  # backend: vllm 时生效：
+  # vllm_config:
+  #   mode: colocate              # 同进程 vLLM 副本，trainer 每步自动同步权重
+  #   gpu_memory_utilization: 0.55  # 与训练模型共卡，给训练侧留显存
+  #   max_model_length: 4096        # 须 >= max_total_tokens
+
+  # ---- 多轮 ---------------
+  max_turns: 4
+  # schema prompt 中位 ~1.5KB（≈400 token）+ 若干轮工具交互，2048 不够。
+  max_total_tokens: 3072
+  max_tool_seconds: 30
+  min_new_tokens: 8
+
+  code_tool: sql_exec
+  observation_role: tool
+
+  # 沙箱地址（instabox 隧道，带 SANDBOX_TOKEN 鉴权）。换沙箱改这两行。
+  sandbox_url: https://8080-agq3vyjfjz5pvqrfuhqu223oue.instabox.tech
+
+  tools:
+    - type: sql_exec
+      sandbox_url: https://8080-agq3vyjfjz5pvqrfuhqu223oue.instabox.tech
+      token: 82e93f6894c2e2c02d1363a78ff2a9eb
+      seed_root: examples/sql_tool_agent     # seed_file 相对这个目录解析（相对启动目录，建议在仓库根启动）
+      max_rows: 20
+      run_timeout: 15
+      max_retries: 2
+      max_output_chars: 4000
+
+reward:
+  scorer:
+    type: sql_execution_reward
+    seed_root: examples/sql_tool_agent
+    exec_timeout_s: 10.0
+    # v1 outcome-only：accuracy 1.0，SQL 能执行不给格式分（防钻空子）。
+    accuracy_weight: 1.0
+    valid_weight: 0.0
+  processors:
+    - type: group_normalize
+
+algorithm:
+  advantage:
+    type: broadcast
+
+  losses:
+    - type: policy_gradient
+      weight: 1.0
+      reduction: token_mean
+    - type: kl_k3
+      weight: 1.0
+      coef: 0.01
+
+  epochs: 1
+  # 等于 num_generations：每个 mini-batch 恰好是一整组。
+  mini_batch_size: 8

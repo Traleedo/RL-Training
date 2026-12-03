@@ -463,12 +463,20 @@ class VLLMGeneration:
         prompts: list[list[int]],
         num_generations: int,
         profiler=None,
+        *,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        max_tokens: int | None = None,
     ) -> tuple:
         """Generate completions for token-id prompts.
 
         Returns ``(prompt_ids, completion_ids, logprobs, logprob_token_ids, sampling_mask)``,
         aligned per-completion; ``prompt_ids`` carries ``num_generations`` duplicates of each
         unique prompt.
+
+        ``temperature`` / ``top_p`` / ``max_tokens`` 是**本次调用**的覆盖值（None = 沿用
+        构造期配置）。多轮 turn 后端每轮的生成预算不同、且希望把采样参数与 rollout
+        配置对齐，所以留了这条缝；单轮引擎不传即保持原行为。
         """
         profiler = profiler or nullcontext()
         accelerator = self.accelerator
@@ -494,11 +502,11 @@ class VLLMGeneration:
                 sampling_params = {
                     "n": num_generations,
                     "repetition_penalty": self.repetition_penalty,
-                    "temperature": self.temperature,
-                    "top_p": self.top_p,
+                    "temperature": self.temperature if temperature is None else temperature,
+                    "top_p": self.top_p if top_p is None else top_p,
                     "top_k": self.top_k,
                     "min_p": 0.0 if self.min_p is None else self.min_p,
-                    "max_tokens": self.max_completion_length,
+                    "max_tokens": self.max_completion_length if max_tokens is None else max_tokens,
                     "logprobs": self.logprobs,
                     "structured_outputs_regex": self.structured_outputs_regex,
                     "generation_kwargs": self.generation_kwargs,
@@ -542,11 +550,11 @@ class VLLMGeneration:
             generation_kwargs = {
                 "n": 1,  # vLLM on each GPU generates only 1 in colocate mode
                 "repetition_penalty": self.repetition_penalty,
-                "temperature": self.temperature,
-                "top_p": self.top_p,
+                "temperature": self.temperature if temperature is None else temperature,
+                "top_p": self.top_p if top_p is None else top_p,
                 "top_k": self.top_k,
                 "min_p": 0.0 if self.min_p is None else self.min_p,
-                "max_tokens": self.max_completion_length,
+                "max_tokens": self.max_completion_length if max_tokens is None else max_tokens,
                 "logprobs": self.logprobs,
             }
             generation_kwargs.update(self.generation_kwargs)

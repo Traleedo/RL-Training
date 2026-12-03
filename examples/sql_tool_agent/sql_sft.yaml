@@ -1,0 +1,32 @@
+# 注意：本文件与 sql_agent.yaml 一样是 self-contained 示例配置，
+# defaults 相对本文件解析，要指回仓库的 configs/。
+defaults: [../../configs/base, ../../configs/model/qwen2.5-1.5b]
+
+# text-to-SQL 的 SFT 冷启动：gold SQL 重放轨迹（prepare_spider_sft.py 产出）。
+# RL（sql_agent.yaml）之前先跑这个 —— 0 采样成本拿到格式对齐的起点策略，
+# RL 的组内采样才不至于全灭（0.5B/1.5B 裸模型写 ```sql 围栏的比例很低）。
+
+optim:
+  # 全量 SFT 的常用量级（见 configs/sft.yaml 的注释）。
+  lr: 1.0e-5
+
+trainer:
+  kind: offline
+
+data:
+  type: sft
+  path: examples/sql_tool_agent/train_sft_sql.jsonl
+  batch_size: 8
+  shuffle: true
+  # schema prompt 中位 ~1.5KB（≈400 token）、p90 5.1KB（≈1300 token），
+  # 默认 1024 会丢掉一半数据，放宽到 2048；completion（SQL 围栏/收尾）
+  # 很短，1024 默认够。
+  max_prompt_tokens: 2048
+
+algorithm:
+  losses:
+    - type: cross_entropy
+      weight: 1.0
+      reduction: token_mean
+  epochs: 2
+  mini_batch_size: 8

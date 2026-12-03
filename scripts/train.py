@@ -13,6 +13,19 @@ for path in (str(SRC), str(ROOT)):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+# examples 下的扩展组件（sql_tool_agent 等）：「import 就是注册」。
+# 导入失败只警告不阻断 —— 不影响其他算法的启动。
+try:
+    _sql_ext = ROOT / "examples" / "sql_tool_agent"
+    if _sql_ext.exists():
+        sys.path.insert(0, str(_sql_ext))
+        import sql_tool  # noqa: F401  注册 tool/sql_exec
+        import sql_execution_reward  # noqa: F401  注册 scorer/sql_execution_reward
+except ImportError as _exc:  # pragma: no cover
+    logging.getLogger(__name__).warning(
+        "examples 扩展组件导入失败（忽略，不影响其他配置）：%s", _exc
+    )
+
 CONFIGS = ROOT / "configs"
 
 #: 由基座配置提供的块。
@@ -112,6 +125,10 @@ def load_config_with_model(algorithm: str, model: str | None):
 
     合并规则只有一份定义（``core.config.assemble_with_model``），
     这里只负责把「算法名 / 基座名」解析成路径。
+
+    算法配置先在 ``configs/`` 下找；找不到再扫 ``examples/*/``——
+    self-contained 示例（如 sql_tool_agent）把配置放在自己的目录里，
+    名字上仍然可以用 ``-a sql_agent`` 直接指到。
     """
 
     from core.config import (
@@ -121,7 +138,17 @@ def load_config_with_model(algorithm: str, model: str | None):
         resolve_model_config,
     )
 
-    algorithm_path = find_config(algorithm, CONFIGS)
+    try:
+        algorithm_path = find_config(algorithm, CONFIGS)
+    except FileNotFoundError:
+        algorithm_path = None
+        for ext_dir in sorted((ROOT / "examples").glob("*/")):
+            candidate = ext_dir / f"{Path(algorithm).stem}.yaml"
+            if candidate.exists():
+                algorithm_path = candidate
+                break
+        if algorithm_path is None:
+            raise
     if model is None:
         return load_config(algorithm_path), algorithm_path
 

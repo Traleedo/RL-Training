@@ -219,11 +219,32 @@ def normalize_prompt_only(
                 solutions = str(value)
                 break
 
+    # 工具任务的环境状态同样走 prompt 侧数据（如 sql_exec 的建库种子），
+    # 经 create(task=record) 透传给有状态工具。种子可以是内联文本（seed，
+    # 小环境用）或按库共享的文件引用（seed_file + db_id，Spider 这类多题
+    # 共库的数据集用——种子只存一份，记录里只带路径，避免 jsonl 翻倍）。
+    seed = None
+    seed_file = None
+    db_id = None
+    if isinstance(row, dict):
+        if row.get("seed") is not None:
+            seed = str(row["seed"])
+        if row.get("seed_file") is not None:
+            seed_file = str(row["seed_file"])
+        if row.get("db_id") is not None:
+            db_id = str(row["db_id"])
+
     if system_prompt and messages[0].get("role") != "system":
         messages.insert(0, {"role": "system", "content": system_prompt})
     record = {"messages": messages, "text": text}
     if solutions is not None:
         record["solutions"] = solutions
+    if seed is not None:
+        record["seed"] = seed
+    if seed_file is not None:
+        record["seed_file"] = seed_file
+    if db_id is not None:
+        record["db_id"] = db_id
     return record
 
 

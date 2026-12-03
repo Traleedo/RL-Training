@@ -13,7 +13,7 @@
   math-verify 的解析变慢且更容易歧义。
 
 幂等：输出文件已存在且行数 >= limit 时直接跳过（训练命令可以无脑重跑）。
-下载顺序 HF → ModelScope（国内网络友好），与 sources.py 的 hub 兜底一致。
+下载顺序 ModelScope 直连（prefer 参数）→ HF 兜底，国内网络友好。
 """
 
 from __future__ import annotations
@@ -60,15 +60,16 @@ def main() -> int:
             print(f"✓ {out} 已有 {existing} 条 >= {args.limit}，跳过下载（幂等）")
             return 0
 
-    # openai/gsm8k 的 HF repo 必须指定配置名 "main"；ModelScope 镜像不需要
+    # ModelScope 直连（国内网络），HF 只做兜底；ModelScope 镜像不需要 config 名
     source = {
         "type": "hub",
         "repo": "openai/gsm8k",
         "config": "main",
         "split": "train",
         "modelscope": "modelscope/gsm8k",
+        "prefer": "modelscope",
     }
-    print(f"下载 GSM8K（HF → ModelScope 兜底）……")
+    print(f"下载 GSM8K（ModelScope 直连 → HF 兜底）……")
     rows = load_rows(source)
     print(f"  读到 {len(rows)} 行")
 

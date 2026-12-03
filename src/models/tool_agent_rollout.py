@@ -1,51 +1,3 @@
-"""多轮工具调用的 rollout 引擎（``rollout.type: tool_agent``）。
-
-它解决的问题
-------------
-``HFRolloutEngine`` 是「一个 prompt 进、一段回答出」。
-Agentic RL 需要的是：模型输出一段代码 → 沙箱执行 → 把输出塞回去 → 模型接着写，
-直到它不再调用工具、或者撞上预算。一条轨迹里因此混着**两种 token**：
-
-- 模型自己生成的（assistant 内容），要算 loss；
-- 环境塞进去的（观测：工具输出 + chat 模板的分隔符），不能算 loss。
-
-两者拼在同一个序列里。所以本模块唯一真正困难的地方不是「循环」，而是
-**给每个 token 标对归属**（``response_mask``）并让 ``rollout_logprobs`` 与它逐位对齐。
-
-三个结构决定
-------------
-1. **token 级拼接，不是「每轮把整段对话重新编码」。**
-   每轮只把「新增的那段文本」编码后追加到序列尾部，下一轮直接拿
-   ``prompt_ids + response_ids`` 去生成。这样模型生成时看到的序列与我们训练时
-   写进 ``input_ids`` 的序列**逐 token 相同** —— 不存在「重编码后前缀变了，
-   但之前记的 logprob 还是旧前缀下算的」这种静默不一致。
-   代价是观测段必须靠 ``render(new) - render(old)`` 的文本差集来取；chat 模板
-   是逐消息追加的，前缀稳定性成立（ChatML 尤其），不成立时记 metric 并降级。
-
-2. **生成后端抽象成 ``TurnBackend``（token in → token out）。**
-   不直接调 HF 的 ``generate``：多轮需要一个「给一段 id、还我
-   这段 id 的续写」的窄接口。生产用 ``HFTurnBackend``，测试用脚本化后端，
-   将来接 vLLM/sglang 只需再实现一个类，引擎代码一行不改
-   （与 ``VllmRolloutEngine`` 委托 ``VLLMGeneration`` 是同一个套路）。
-
-3. **轨迹内串行、轨迹间按轮同步 + 批量生成。**
-   一条轨迹的第 n 轮依赖第 n-1 轮的观测，天然串行；但同一「轮」里所有活跃
-   轨迹的生成请求可以合并成**一次** ``generate``（左填充批量解码）。这在
-   eager PyTorch 上尤其重要：decode 每步上千个算子的 CPU 调度开销是墙钟的
-   主导项（真机实测 bs=1 时 GPU 每步只忙 ~9ms、墙钟 ~170ms），而它不随
-   batch 增长 —— 批量把这笔固定开销摊到 G 条轨迹上，吞吐近似线性扩展。
-   工具调用在全组生成完成后并发执行（网络等待本来就该重叠）。
-   后端没实现 ``generate_turn_batch`` 时（脚本后端）退回逐轨迹循环 + 生成锁；
-   两条路径共用 ``_prepare_turn`` / ``_complete_turn``，不会漂移。
-
-INFRA 的处置
-------------
-沙箱挂了不是模型的错。带 ``ToolStatus.INFRA`` 的轨迹既不进 reward 也不进 loss，
-但如果只丢一行，``Batch`` 的「组必须是完整块」契约就破了（GRPO 的组内均值
-会基于残缺的组算）。所以这里**丢整组**：一条轨迹的沙箱故障，代价是这一组
-prompt 本轮不参与训练，而不是悄悄把一个零奖励样本混进基线。
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -65,254 +17,19 @@ from core.base_tool import BaseTool, ToolResult, ToolStatus
 from core.batch import Batch
 from core.registry import build as build_component
 from core.registry import register
-from core.tensor_ops import gather_token_logprobs
 
 __all__ = [
-    "TurnSample",
-    "TurnBackend",
-    "HFTurnBackend",
     "FencedCodeParser",
     "ToolAgentRolloutEngine",
     "render_tool_system_prompt",
 ]
 
+from models.TurnBackend import TurnBackend, HFTurnBackend, VllmTurnBackend, TurnSample
+
 logger = logging.getLogger(__name__)
 
 
-# =====================================================================
-# 生成后端
-# =====================================================================
-@dataclass(frozen=True)
-class TurnSample:
-    """一轮生成的产物。
-
-    ``token_logprobs`` 与 ``token_ids`` 必须等长，且是**这一轮**在
-    ``prompt_ids`` 这个前缀下算出来的行为策略 logprob。为 None 表示后端拿不到
-    —— 多轮里没有「稍后重算整条轨迹」的机会（重算要用最终的 input_ids，
-    而那正是我们要拼的东西），所以引擎会直接报错而不是静默填 0。
-    """
-
-    token_ids: list[int] = field(default_factory=list)
-    text: str = ""
-    token_logprobs: list[float] | None = None
-
-
-class TurnBackend(Protocol):
-    """一轮生成。刻意做成 Protocol：假后端不必继承生产代码。"""
-
-    name: str
-
-    def generate_turn(
-        self,
-        prompt_ids: Sequence[int],
-        *,
-        max_new_tokens: int,
-        temperature: float,
-        top_p: float,
-    ) -> TurnSample:
-        """给定前缀 token ids，返回续写。"""
-
-
-class HFTurnBackend:
-    """本地 HF 模型：``generate`` 采样 + 对全序列重算 logprob。
-
-    为什么重算而不是取 ``generate(scores=True)``：与 ``HFRolloutEngine`` 保持
-    同一条原则 —— 采样时的 score 经过 temperature / top_p 变换，和策略的
-    原始 logprob 不是一回事；而 PPO 的 ratio 必须用原始 logprob 算。
-    """
-
-    name = "hf-turn"
-
-    def __init__(
-        self,
-        model: Any,
-        tokenizer: Any,
-        *,
-        do_sample: bool = True,
-        profile: bool = False,
-    ) -> None:
-        self._model = model
-        self._tokenizer = tokenizer
-        self._do_sample = bool(do_sample)
-        # 分段计时（默认关，开销可忽略）。这两段在 agentic 下是完全不同的
-        # 成本形态：generate 是「prefill + 逐 token decode」，重算是「对整条
-        # 序列再跑一次 prefill」—— 后者是二次项，也是 sglang 唯一能真正省掉的
-        # 那部分。不分开计，就看不出该不该上 sglang。
-        self.profile = bool(profile)
-        self.timings: list[dict[str, float]] = []
-
-    # ------------------------------------------------------------------
-    def generate_turn(
-        self,
-        prompt_ids: Sequence[int],
-        *,
-        max_new_tokens: int,
-        temperature: float,
-        top_p: float,
-    ) -> TurnSample:
-        """单条轨迹 = 批量为 1 的特例。
-
-        刻意委托给 :meth:`generate_turn_batch` 而不是留一套独立实现：
-        两条路径一旦分开，填充/裁剪/logprob 对齐迟早会漂移出只在一侧出现的
-        bug。批量大小为 1 时不发生任何填充，结果与「无批量的朴素实现」逐位一致。
-        """
-        return self.generate_turn_batch(
-            [list(prompt_ids)],
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            top_p=top_p,
-        )[0]
-
-    def generate_turn_batch(
-        self,
-        batch_prompt_ids: Sequence[Sequence[int]],
-        *,
-        max_new_tokens: int,
-        temperature: float,
-        top_p: float,
-    ) -> list[TurnSample]:
-        """一批前缀（每条轨迹一个），**一次** ``generate`` 全部续写。
-
-        为什么值得做成批量：eager PyTorch 的 decode 每步要发起上千个算子，
-        真机上实测 bs=1 时 GPU 每步只忙 ~9ms、墙钟 ~170ms —— 差的部分全是
-        CPU 侧的算子调度开销，而这笔开销**不随 batch 增长**（同一批 kernel
-        算 B 份）。所以批量 decode 的吞吐近似线性扩展，是单卡上最便宜也
-        最有效的 rollout 提速。
-
-        实现三步：
-
-        1. **左填充**到同一长度后调 ``model.generate``。位置 id 由
-           ``attention_mask`` 推导（HF 标准行为），填充不改变真实 token
-           看到的上下文。提前 EOS 的行由 HF 用 ``pad_token_id`` 补齐。
-        2. 逐行取 ``[L:]`` 切片、在第一个 EOS 处截断 —— 得到干净的生成段。
-           注意各行生成长度不同，后面的 logprob 重算必须按行取自己的区间。
-        3. **右填充**批量重算 logprob：一次 forward 拿全组，
-           ``gather_token_logprobs`` 的输出与 ``input_ids`` 逐位对齐，
-           每行读 ``[len_i : len_i + gen_len_i)``。这里用右填充是因为
-           forward 没有「自回归位置漂移」问题，右填充让区间计算最简单。
-        """
-        if not batch_prompt_ids:
-            return []
-        model = self._model
-        if hasattr(model, "module"):        # DDP / DataParallel 包装
-            model = model.module
-
-        device = next(model.parameters()).device
-        lens = [len(p) for p in batch_prompt_ids]
-        if min(lens) == 0:
-            raise ValueError("generate_turn_batch 收到空的 prompt_ids")
-        batch_size = len(batch_prompt_ids)
-        pad_len = max(lens)
-        pad_id = self._tokenizer.pad_token_id
-        if pad_id is None:
-            pad_id = self._tokenizer.eos_token_id
-        eos_id = self._tokenizer.eos_token_id
-
-        # ---- 1. 左填充 + 批量生成 --------------------------------------
-        input_ids = torch.full(
-            (batch_size, pad_len), int(pad_id), dtype=torch.long, device=device
-        )
-        attention_mask = torch.zeros(
-            (batch_size, pad_len), dtype=torch.long, device=device
-        )
-        for i, (ids, length) in enumerate(zip(batch_prompt_ids, lens)):
-            input_ids[i, pad_len - length:] = torch.as_tensor(
-                list(ids), dtype=torch.long, device=device
-            )
-            attention_mask[i, pad_len - length:] = 1
-
-        t0 = time.perf_counter()
-        with torch.no_grad():
-            seqs = model.generate(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                max_new_tokens=int(max_new_tokens),
-                do_sample=bool(self._do_sample and temperature > 0),
-                temperature=max(float(temperature), 1e-5),
-                top_p=float(top_p),
-                pad_token_id=pad_id,
-                eos_token_id=eos_id,
-            )
-        t_gen = time.perf_counter()
-
-        # ---- 2. 逐行取生成段 -------------------------------------------
-        gen_rows: list[list[int]] = []
-        for i in range(batch_size):
-            row = _trim_at_eos(seqs[i, pad_len:], eos_id)
-            gen_rows.append([int(t) for t in row])
-
-        texts = [
-            (
-                self._tokenizer.decode(
-                    torch.as_tensor(row), skip_special_tokens=True
-                )
-                if row
-                else ""
-            )
-            for row in gen_rows
-        ]
-
-        # ---- 3. 右填充批量重算 logprob ----------------------------------
-        logprob_rows: list[list[float] | None] = [None] * batch_size
-        nonempty = [i for i, row in enumerate(gen_rows) if row]
-        t_end = t_gen
-        if nonempty:
-            rows, starts, lengths = [], [], []
-            for i in nonempty:
-                full = list(batch_prompt_ids[i]) + gen_rows[i]
-                rows.append(full)
-                starts.append(len(batch_prompt_ids[i]))
-                lengths.append(len(gen_rows[i]))
-            max_len = max(len(r) for r in rows)
-            full_ids = torch.full(
-                (len(rows), max_len), int(pad_id), dtype=torch.long, device=device
-            )
-            full_mask = torch.zeros(
-                (len(rows), max_len), dtype=torch.long, device=device
-            )
-            for j, r in enumerate(rows):
-                full_ids[j, : len(r)] = torch.as_tensor(r, dtype=torch.long, device=device)
-                full_mask[j, : len(r)] = 1
-            with torch.no_grad():
-                outputs = model(input_ids=full_ids, attention_mask=full_mask)
-                logprobs = gather_token_logprobs(outputs.logits, full_ids)
-            t_end = time.perf_counter()
-            for j, (start, length) in enumerate(zip(starts, lengths)):
-                logprob_rows[nonempty[j]] = [
-                    float(x) for x in logprobs[j, start : start + length]
-                ]
-
-        if self.profile:
-            self.timings.append(
-                {
-                    "prompt_tokens": float(max(lens)),
-                    "new_tokens": float(sum(len(r) for r in gen_rows)),
-                    "generate_ms": (t_gen - t0) * 1000.0,
-                    "logprob_ms": (t_end - t_gen) * 1000.0,
-                    "batch": float(batch_size),
-                }
-            )
-
-        return [
-            TurnSample(
-                token_ids=row,
-                text=text,
-                token_logprobs=lp if lp is not None else [],
-            )
-            for row, text, lp in zip(gen_rows, texts, logprob_rows)
-        ]
-
-
 def _as_id_list(encoded: Any) -> list[int]:
-    """把 ``tokenizer(...)`` 的返回值统一成 ``list[int]``。
-
-    三种形态都要认：HF 的 ``BatchEncoding``、普通 ``dict``、裸 list。
-    注意 ``BatchEncoding`` **不是** ``dict`` 的子类（它继承 ``UserDict``），
-    所以 ``isinstance(x, dict)`` 会落空 —— 那时继续迭代拿到的是 key 字符串，
-    报错是 ``invalid literal for int() with base 10: 'input_ids'``，完全指不到
-    真正原因。测试里的假分词器返回 dict，因此这条路径曾经一直是绿的，
-    换真实 tokenizer 才会当场炸。
-    """
     if isinstance(encoded, dict):
         ids: Any = encoded["input_ids"]
     elif hasattr(encoded, "input_ids"):
@@ -325,25 +42,7 @@ def _as_id_list(encoded: Any) -> list[int]:
         ids = ids.tolist()
     return [int(t) for t in ids]
 
-
-def _trim_at_eos(row: torch.Tensor, eos_id: int | None) -> torch.Tensor:
-    if eos_id is None or row.numel() == 0:
-        return row
-    hits = (row == int(eos_id)).nonzero(as_tuple=False)
-    return row[: int(hits[0])] if hits.numel() else row
-
-
-# =====================================================================
-# 解析：模型文本 → 一次工具调用
-# =====================================================================
 class FencedCodeParser:
-    """围栏风格的工具调用解析（MVP 不做 function calling）。
-
-    为什么先用围栏而不是 OpenAI function calling：0.6B 级别的模型把 JSON
-    参数写对的比例明显低于写一段代码；而围栏格式的失败模式是「没有围栏」，
-    那是**自然结束**，正好对应我们要的终止条件。等模型够大再换解析器，
-    引擎侧不用动（换的是这个类）。
-    """
 
     _PATTERN = re.compile(
         r"```[ \t]*(?P<lang>[A-Za-z0-9_+-]*)[ \t]*\r?\n(?P<body>.*?)```",
@@ -376,9 +75,21 @@ class FencedCodeParser:
         return self.tool_name, {self.parameter: body}
 
 
-# =====================================================================
-# 单条轨迹的累积状态
-# =====================================================================
+class _NoToolParser:
+    """无工具模式的解析器：任何文本都不构成工具调用。
+
+    引擎循环对 ``parse() is None`` 的处理是「自然结束」，所以配上它之后
+    第一轮纯文本就收尾 —— 引擎其余逻辑（mask 标注、预算、批量编排）原样
+    复用，不需要单独维护一个单轮引擎。
+    """
+
+    parameter = ""
+
+    def parse(self, text: str) -> tuple[str, dict[str, Any]] | None:
+        return None
+
+
+
 @dataclass
 class Trajectory:
     """一条轨迹的 token 流。三个列表等长，索引即序列位置（相对 response 起点）。"""
@@ -386,6 +97,7 @@ class Trajectory:
     prompt_text: str
     group: int
     instance_id: str
+    task: Any = None
 
     prompt_ids: list[int] = field(default_factory=list)
     response_ids: list[int] = field(default_factory=list)
@@ -436,41 +148,18 @@ class Trajectory:
         return self
 
 
-# =====================================================================
-# 引擎
-# =====================================================================
 @register("rollout", "tool_agent")
 class ToolAgentRolloutEngine(RolloutEngine):
-    """多轮工具调用 rollout。
-
-    配置形态（``configs/rl/tool_agent.yaml``）::
-
-        rollout:
-          type: tool_agent
-          num_generations: 4
-          max_new_tokens: 256
-          max_turns: 4
-          max_total_tokens: 2048
-          max_tool_seconds: 30
-          code_tool: python_exec
-          tools:
-            - type: python_exec
-              sandbox_url: http://127.0.0.1:8080
-              run_timeout: 10
-
-    ``sandbox_url`` 也可以写在 ``rollout.sandbox_url``，工具配置里没写时兜底用
-    它 —— 一台机器换地址时只改一处。
-    """
-
     def __init__(
         self,
         model: Any = None,
         tokenizer: Any = None,
         *,
         tools: Sequence[Any] | None = None,
-        backend: TurnBackend | None = None,
+        backend: TurnBackend | str | None = None,
+        vllm_config: dict[str, Any] | None = None,
         parser: FencedCodeParser | None = None,
-        code_tool: str = "python_exec",
+        code_tool: str | None = "python_exec",
         system_prompt: str | bool | None = None,
         observation_role: str = "tool",
         max_turns: int = 4,
@@ -485,6 +174,8 @@ class ToolAgentRolloutEngine(RolloutEngine):
         max_new_tokens: int = 256,
         temperature: float = 1.0,
         top_p: float = 1.0,
+        code_languages: Sequence[str] | None = None,
+        code_parameter: str | None = None,
     ) -> None:
         super().__init__(
             num_generations=num_generations,
@@ -500,26 +191,63 @@ class ToolAgentRolloutEngine(RolloutEngine):
         self.tokenizer = tokenizer
         self.max_turns = int(max_turns)
         if recompute_logprobs is False:
-            # 这个键来自 model/*.yaml 的 rollout 段（hf 引擎用）。多轮场景下
-            # 「从 generate 的 scores 里取 logprob」根本不可用：scores 经过
-            # temperature / top_p 变换，而且跨轮拼接时每一轮的前缀都不同。
             logger.warning(
                 "recompute_logprobs=False 被忽略：tool_agent 固定对每轮重算 logprob。"
             )
         self.max_total_tokens = int(max_total_tokens)
         self.max_tool_seconds = float(max_tool_seconds)
         self.min_new_tokens = int(min_new_tokens)
-        self.code_tool = str(code_tool)
         self.observation_role = str(observation_role)
 
         self._tools = self._build_tools(tools, sandbox_url=sandbox_url)
-        if self.code_tool not in self._tools:
-            raise ValueError(
-                f"code_tool={self.code_tool!r} 不在已构建的工具里 "
-                f"{sorted(self._tools)}。检查 rollout.tools 配置。"
+        if code_tool is None or str(code_tool) == "":
+            # 无工具模式：不给 code_tool 也不给 tools，引擎退化为「最多
+            # max_turns 轮、但第一轮纯文本就自然结束」的单轮生成 —— 任何
+            # 不调工具的模型都能用它训练/评测，mask 语义与带工具时完全一致
+            # （assistant 全程 mask=1，没有观测段）。
+            if self._tools:
+                raise ValueError(
+                    "code_tool 未设置（无工具模式）时不应配置 tools："
+                    "没有解析器就没有工具调用，配了也永远不会被执行。"
+                )
+            self.code_tool = None
+            self.parser = parser or _NoToolParser()
+            self._fence_lang = ""
+        else:
+            self.code_tool = str(code_tool)
+            if self.code_tool not in self._tools:
+                raise ValueError(
+                    f"code_tool={self.code_tool!r} 不在已构建的工具里 "
+                    f"{sorted(self._tools)}。检查 rollout.tools 配置。"
+                )
+            _langs = (
+                tuple(code_languages)
+                if code_languages is not None
+                else ("sql", "sqlite", "")
+                if self.code_tool == "sql_exec"
+                else ("python", "py", "")
             )
-        self.parser = parser or FencedCodeParser(tool_name=self.code_tool)
+            _param = (
+                code_parameter
+                if code_parameter is not None
+                else "sql"
+                if self.code_tool == "sql_exec"
+                else "code"
+            )
+            self.parser = parser or FencedCodeParser(
+                tool_name=self.code_tool,
+                languages=_langs,
+                parameter=_param,
+            )
+            self._fence_lang = next((lang for lang in _langs if lang), "")
 
+        if isinstance(backend, str):
+            backend = self._build_backend(
+                backend,
+                model=model,
+                tokenizer=tokenizer,
+                vllm_config=vllm_config,
+            )
         if backend is None:
             if model is None or tokenizer is None:
                 raise ValueError(
@@ -534,8 +262,16 @@ class ToolAgentRolloutEngine(RolloutEngine):
             text = ""          # 显式关掉 system prompt（对比实验用）
         elif isinstance(system_prompt, str):
             text = system_prompt
+        elif not self._tools:
+            # 无工具模式：默认不注入任何工具说明（模型直接回答问题）。
+            # 想要自己的 system prompt 就显式传字符串。
+            text = ""
         else:
-            text = render_tool_system_prompt(self._tools.values())
+            text = render_tool_system_prompt(
+                self._tools.values(),
+                fence_lang=self._fence_lang,
+                parameter=self.parser.parameter,
+            )
         if text:
             self._system_messages = [{"role": "system", "content": text}]
 
@@ -576,6 +312,56 @@ class ToolAgentRolloutEngine(RolloutEngine):
             tool = build_component("tool", cfg)
             out[tool.name] = tool
         return out
+
+    @staticmethod
+    def _build_backend(
+        backend: str,
+        *,
+        model: Any,
+        tokenizer: Any,
+        vllm_config: dict[str, Any] | None,
+    ) -> Any:
+
+        if backend == "hf":
+            if model is None or tokenizer is None:
+                raise ValueError(
+                    "backend='hf' 需要 model + tokenizer（trainer 会传入）。"
+                )
+            return None  # 落回默认 HFTurnBackend 分支
+        if backend == "vllm":
+            from generation.import_utils import is_vllm_available
+
+            if not is_vllm_available():
+                raise ImportError(
+                    "backend='vllm' 需要 vllm（以及 accelerate），当前环境没有安装。\n"
+                    "  pip install vllm accelerate   # 需要 Linux + CUDA\n"
+                    "或把 rollout.backend 改回 'hf'。"
+                )
+            if model is None or tokenizer is None:
+                raise ValueError(
+                    "backend='vllm' 需要 model + tokenizer（trainer 会传入）。"
+                )
+            from accelerate import Accelerator
+            from generation.vllm_generation import VLLMGeneration
+
+            cfg = dict(vllm_config or {})
+            # logprobs=0 是硬契约（见 VllmTurnBackend.__init__ 的说明）：
+            # vLLM 对每个生成位置返回采样 token 自己的原始策略 logprob，
+            # 多轮没有事后重算的机会，所以这里写死、配置不可覆盖。
+            cfg.setdefault("logprobs", 0)
+            if cfg.get("logprobs") != 0:
+                raise ValueError(
+                    "vllm_config.logprobs 必须是 0（返回采样 token 自己的 logprob）,"
+                    f"收到 {cfg.get('logprobs')!r}。"
+                )
+            vllm_gen = VLLMGeneration(
+                model=model,
+                accelerator=Accelerator(),
+                processing_class=tokenizer,
+                **cfg,
+            )
+            return VllmTurnBackend(vllm_gen, tokenizer)
+        raise ValueError(f"未知的 backend {backend!r}；支持 'hf' / 'vllm'")
 
     def _probe_tool_role(self) -> bool:
         """探测 chat 模板是否接受 ``role="tool"``。
@@ -630,20 +416,7 @@ class ToolAgentRolloutEngine(RolloutEngine):
     def _observation_tail(
         self, delta: str, last_text: str, traj: Trajectory
     ) -> str:
-        """从「本轮渲染增量」里剥掉上一轮已经算过 loss 的正文，只留观测。
 
-        ChatML 的增量长这样::
-
-            ```python\\n1+1\\n```            ← 模型刚生成的（已记 mask=1）
-            <|im_end|>\\n<|im_start|>tool    ← 模板尾巴（观测，mask=0）
-            {tool output}
-            <|im_end|>\\n<|im_start|>assistant
-
-        正文字符串必须逐字出现在增量开头，前缀稳定才成立。不成立时（模板改写
-        了用户内容，例如自动 trim / 加前缀）退化为「丢掉正文之前的部分」，
-        并且记一个 warning —— 这种降级只影响上下文质量，不影响 token 归属的
-        自洽性（下一轮的 prefix 仍然是我们自己拼出来的那串 id）。
-        """
         if not last_text:
             return delta
         if delta.startswith(last_text):
@@ -695,8 +468,9 @@ class ToolAgentRolloutEngine(RolloutEngine):
                 prompt_text=text,
                 group=g,
                 instance_id=f"{g}/{k}",
+                task=rec if isinstance(rec, dict) else None,
             )
-            for g, text in enumerate(texts)
+            for g, (rec, text) in enumerate(zip(prompts, texts))
             for k in range(n)
         ]
 
@@ -764,7 +538,7 @@ class ToolAgentRolloutEngine(RolloutEngine):
         - **预算逐行裁剪**：批量生成用组内最大预算；预算小的轨迹把超出
           的尾部裁掉（这些 token 不会被训练，也不会进上下文）。
         """
-        tool = self._tools[self.code_tool]
+        tool = self._tools.get(self.code_tool)  # 无工具模式为 None
         active: list[Trajectory] = []
         for job in jobs:
             job._messages = [
@@ -772,7 +546,8 @@ class ToolAgentRolloutEngine(RolloutEngine):
                 {"role": "user", "content": job.prompt_text},
             ]
             try:
-                await tool.create(job.instance_id)
+                if tool is not None:
+                    await tool.create(job.instance_id, task=job.task)
                 active.append(job)
             except Exception as exc:
                 logger.exception(
@@ -977,14 +752,15 @@ class ToolAgentRolloutEngine(RolloutEngine):
         逻辑与批量路径共用：``_prepare_turn`` / ``_complete_turn`` 是同一份实现，
         这里只是把「批量调用」换成「单条调用 + 生成锁」。
         """
-        tool = self._tools[self.code_tool]
+        tool = self._tools.get(self.code_tool)  # 无工具模式为 None
         traj._messages = [
             *self._system_messages,
             {"role": "user", "content": traj.prompt_text},
         ]
 
         try:
-            await tool.create(traj.instance_id)
+            if tool is not None:
+                await tool.create(traj.instance_id, task=traj.task)
             for _ in range(self.max_turns):
                 if not self._prepare_turn(traj, params):
                     break
@@ -1012,10 +788,13 @@ class ToolAgentRolloutEngine(RolloutEngine):
             )
             traj.status = ToolStatus.INFRA
         finally:
-            try:
-                await tool.release(traj.instance_id)
-            except Exception as exc:  # pragma: no cover
-                logger.warning("工具 release 失败（轨迹 %s）：%r", traj.instance_id, exc)
+            if tool is not None:
+                try:
+                    await tool.release(traj.instance_id)
+                except Exception as exc:  # pragma: no cover
+                    logger.warning(
+                        "工具 release 失败（轨迹 %s）：%r", traj.instance_id, exc
+                    )
 
         return self._finalize_traj(traj)
 
@@ -1114,8 +893,29 @@ class ToolAgentRolloutEngine(RolloutEngine):
         batch[F.RESPONSE_MASK] = mask
         batch[F.ROLLOUT_LOGPROBS] = logprobs
 
-        # 注意：不要在这里写 F.SOLUTIONS。标准答案由 prompt 侧（数据集）带进来，
-        # rollout 只负责生成 —— 覆盖成 None 会让可验证奖励静默变成全零。
+        # 注意：不要在这里写 F.SOLUTIONS 之外的「新答案」。标准答案由 prompt
+        # 侧（数据集）带进来，rollout 只做搬运 —— 覆盖成 None 会让可验证奖励
+        # 静默变成全零。
+        tasks = [t.task for t in kept]
+        if any(isinstance(t, dict) and t.get("solutions") is not None for t in tasks):
+            if not all(
+                isinstance(t, dict) and t.get("solutions") is not None
+                for t in tasks
+            ):
+                raise ValueError(
+                    "prompt 记录必须统一携带 solutions（全部带或全部不带），"
+                    f"收到 {sum(1 for t in tasks if isinstance(t, dict) and t.get('solutions') is not None)}"
+                    f"/{len(tasks)} 条带答案"
+                )
+            batch[F.SOLUTIONS] = [str(t["solutions"]) for t in tasks]
+            # 记录级引用字段（sql_execution_reward 等 scorer 按需消费）：
+            # 记录里带了就逐行透传，行序与 batch 完全一致。
+            for key in ("seed_file", "db_id"):
+                if all(
+                    isinstance(t, dict) and t.get(key) is not None
+                    for t in tasks
+                ):
+                    batch[key] = [str(t[key]) for t in tasks]
         batch["tool_turns"] = [float(t.turns) for t in kept]
         batch["tool_calls"] = [float(t.tool_calls) for t in kept]
         batch["tool_truncated"] = [float(t.truncated) for t in kept]
@@ -1163,6 +963,17 @@ class ToolAgentRolloutEngine(RolloutEngine):
 
     def metrics(self) -> dict[str, float]:
         return dict(self._last)
+
+    def sync_weights(self, actor_module: Any = None) -> None:
+        """把训练侧权重推到生成后端（trainer 每步 duck-type 调用）。
+
+        HF 后端没有这个概念（生成与训练共享同一个模型对象），静默跳过；
+        vLLM 后端（colocate 的推理副本 / server 的独立进程）**必须**同步，
+        否则 rollout 采的是旧策略，ratio 会系统性偏离 1。
+        """
+        sync = getattr(self._backend, "sync_weights", None)
+        if callable(sync):
+            sync(actor_module)
 
     # ==================================================================
     # 事件循环：一个引擎一个常驻 loop
@@ -1227,29 +1038,37 @@ class ToolAgentRolloutEngine(RolloutEngine):
         self._loop_thread = None
 
 
-# =====================================================================
-# 系统提示
-# =====================================================================
-def render_tool_system_prompt(tools: Sequence[BaseTool]) -> str:
-    """把工具说明写进 system prompt。
 
-    这段文本是**训练数据的一部分**（模型见到的上下文），不是注释：改它等价于
-    换任务。所以工具名、参数名、终止约定都在这里显式写死，而不是靠模型猜。
-    """
+def render_tool_system_prompt(
+    tools: Sequence[BaseTool],
+    *,
+    fence_lang: str = "python",
+    parameter: str = "code",
+) -> str:
+
     names = ", ".join(sorted({tool.name for tool in tools})) or "(none)"
-    return (
-        "You are a reasoning assistant that can run code.\n"
-        "\n"
-        f"Available tools: {names}.\n"
-        "To use a tool, write a single fenced code block:\n"
-        "\n"
-        "```python\n"
-        "# your code here\n"
-        "```\n"
-        "\n"
+    lines = [
+        "You are a reasoning assistant that can run code.",
+        "",
+        f"Available tools: {names}.",
+    ]
+    # 工具自带的使用约定（如 sql_exec 的「每次调用从原始库开始」）也是契约
+    # 的一部分——只列名字会让模型靠猜，猜错就是 reward 掉坑。
+    for tool in sorted(tools, key=lambda t: t.name):
+        description = " ".join(str(tool.description).split())
+        if description:
+            lines.append(f"- {tool.name}: {description}")
+    lines += [
+        "",
+        "To use a tool, write a single fenced code block:",
+        "",
+        f"```{fence_lang}",
+        f"# your {parameter} here",
+        "```",
+        "",
         "The code runs in an isolated sandbox and its stdout/stderr is appended "
-        "as an observation. Use print() to inspect values. You can call the tool "
-        "multiple times.\n"
+        "as an observation. You can call the tool multiple times.",
         "When you already know the final answer, reply with the answer and do "
-        "NOT write a code block — that ends the episode."
-    )
+        "NOT write a code block — that ends the episode.",
+    ]
+    return "\n".join(lines)

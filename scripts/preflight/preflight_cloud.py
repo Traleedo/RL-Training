@@ -83,7 +83,7 @@ def check(cond: bool, message: str) -> None:
 # Stage 0 — 环境矩阵
 # =====================================================================
 @stage(0, "环境矩阵")
-def stage0() -> None:
+def stage0(_args=None) -> None:
     import torch
 
     versions = {
@@ -106,10 +106,21 @@ def stage0() -> None:
 
     print(json.dumps(versions, indent=2, ensure_ascii=False))
     check(versions["cuda_available"] is True, "CUDA 可用")
-    check(isinstance(versions.get("vllm"), str) and not versions["vllm"].startswith("缺失"),
-          "vllm 已安装")
-    check(isinstance(versions.get("accelerate"), str) and not versions["accelerate"].startswith("缺失"),
-          "accelerate 已安装（VLLMGeneration / DistributedBackend 依赖）")
+
+    def _present(mod: str, why: str) -> None:
+        v = versions.get(mod, "")
+        check(isinstance(v, str) and not v.startswith("缺失"),
+              f"{mod} 已安装（{why}）；当前：{v or '未探测'}")
+
+    _present("vllm", "采样引擎")
+    _present("accelerate", "VLLMGeneration / DistributedBackend 依赖")
+
+    # transformers 版本漂移只警告不阻断：5.x 有 tokenizer/chat-template API 变化，
+    # 项目按 4.x 验证，跑挂了优先怀疑这里。
+    tv = versions.get("transformers", "")
+    if isinstance(tv, str) and tv.startswith("5."):
+        print(f"  ⚠ transformers {tv} 是 5.x（requirements 约束 <5）："
+              f"chat template / tokenizer API 可能有行为差异，失败先怀疑这里")
 
     from generation.import_utils import is_vllm_available
     check(is_vllm_available(), "generation.import_utils.is_vllm_available() == True")
@@ -165,7 +176,7 @@ def stage2(args) -> None:
     from transformers import AutoTokenizer
 
     from data.datasets import SFTDataset
-    from core.interfaces import F
+    from core import interfaces as F
 
     tok = AutoTokenizer.from_pretrained(args.model)
     with tempfile.TemporaryDirectory() as td:
@@ -201,7 +212,7 @@ def stage3(args) -> None:
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    from core.interfaces import F
+    from core import interfaces as F
     from generation.import_utils import is_vllm_available
     from models.rollout_vllm import VllmRolloutEngine
 
@@ -285,7 +296,7 @@ def stage4(args) -> None:
     from omegaconf import OmegaConf
 
     from core.config import load_config
-    from core.interfaces import F
+    from core import interfaces as F
     from core.registry import register
     from core.base_scorer import Scorer
     from core.batch import Batch

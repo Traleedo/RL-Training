@@ -59,13 +59,22 @@ class HFFrozenReference(Reference):
         model_device = next(self._model.parameters()).device
         input_ids = batch[F.INPUT_IDS].to(model_device)
         attention_mask = batch[F.ATTENTION_MASK].to(model_device)
+        n = input_ids.shape[0]
+        # 整批前向的 logits 是 [B, L, V]：64 条 × ~600 token × 152k 词表，
+        # 转 float32 瞬态峰值 ~24 GiB，24 GB 卡（3090）必 OOM。按行分块前向，
+        # 每块峰值压到 ~3 GiB。可用 model.reference_micro_batch 调（0/负数 = 整批）。
+        chunk = int(getattr(self.model_config, "reference_micro_batch", 4) or 0) or n
+        out = torch.zeros(input_ids.shape, dtype=torch.float32, device=model_device)
         with torch.no_grad():
-            outputs = self._model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-            )
-            logprobs = gather_token_logprobs(outputs.logits, input_ids)
-        batch[F.REF_LOGPROBS] = logprobs.detach().to(batch[F.INPUT_IDS].device)
+            for start in range(0, n, chunk):
+                sl = slice(start, min(start + chunk, n))
+                outputs = self._model(
+                    input_ids=input_ids[sl],
+                    attention_mask=attention_mask[sl],
+                )
+                out[sl] = gather_token_logprobs(outputs.logits, input_ids[sl])
+        logprobs = out.detach()
+        batch[F.REF_LOGPROBS] = logprobs.to(batch[F.INPUT_IDS].device)
         return batch
 
     # ------------------------------------------------------------------

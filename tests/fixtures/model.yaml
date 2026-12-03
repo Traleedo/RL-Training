@@ -1,0 +1,69 @@
+# 基座：仓库自带的微型模型（tests/fixtures/）。**开发用，不随仓库分发。**
+#
+# 它原来放在 configs/model/fixture.yaml —— 后来 configs/ 全部切到了真实的
+# Qwen2.5，而「配置里指向一个不存在的组件」是不能接受的（clone 下来就是坏的）。
+# 微型组件只存在于 tests/ 下，所以这份基座也跟着搬到 tests/ 里来。
+#
+# 它现在的用途只剩一个：让**测试套件**能在没有 GPU、也没有可用 HF 依赖的机器上
+# 跑通整条链路 —— conftest.py 会 import tests.fixtures，微型组件因此注册得上。
+#
+# 交付的 scripts/ 刻意不注册这些微型组件（最终交付不使用这种模型），所以
+# `-m tests/fixtures/model.yaml` 在命令行里会报「未注册名为 'fixture_tiny' 的
+# 组件」—— 那是预期行为，不是 bug。
+#
+# 服务端跑真实模型时不要用它 —— 那里用 -m qwen2.5-1.5b。
+
+model:
+  # fixture 组件忽略这个字段；真实基座从这里去加载权重。
+  name_or_path: tiny-fixture
+  dtype: float32
+
+# actor 的构造参数。rollout 与 actor 共享同一个模型对象，所以不需要在这里
+# 重复配置模型维度。
+actor:
+  type: fixture_tiny
+  vocab_size: &vocab 64
+  d_model: 32
+  nhead: 2
+  n_layers: 1
+  # 必须是 64 的整数倍之外的**足够大**的值：真实配置喂的是 data/*.jsonl 里
+  # 正常长度的句子，64 会直接「序列长度 197 超过 max_positions 64」。
+  # 位置嵌入表 512 × 32 依旧微不足道。
+  max_positions: 512
+
+# critic 与 reference 的配置**一直留在这里**，但它们不一定会被构建 ——
+# 要不要真的加载，由 plan_assembly 根据各组件的 requires 并集决定。
+# 「配置里写了某一行」不等于「那个模型会被加载」，这是本框架的核心机制。
+critic:
+  type: fixture_tiny_value
+  vocab_size: *vocab
+  d_model: 32
+  nhead: 2
+  n_layers: 1
+  max_positions: 512
+
+reference:
+  type: fixture_tiny_frozen
+  vocab_size: *vocab
+  d_model: 32
+  nhead: 2
+  n_layers: 1
+  max_positions: 512
+
+rollout:
+  # 基座只给「怎么生成」；「生成几条」是算法的事（num_generations），
+  # 由各算法配置覆盖。OmegaConf 按键 deep-merge，两边都保得住。
+  type: fixture_tiny
+  vocab_size: *vocab
+  max_new_tokens: 4
+  temperature: 1.0
+  top_p: 1.0
+
+# 奖励模型。只有在算法配置里把 reward.scorer.type 写成 hf_reward_model 时，
+# 这一段才会被注入给 scorer。fixture 基座用不上 —— 微型基座配的是
+# fixture_response_mean。要跑真实奖励模型就用 --reward-model 覆盖。
+reward_model:
+  name_or_path: null
+  dtype: float32
+  batch_size: 16
+  scale: 1.0

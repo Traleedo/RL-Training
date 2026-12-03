@@ -83,50 +83,75 @@ def _csv_rows(text: str, file: Path) -> list[dict[str, Any]]:
         raise ValueError(f"{file} 的 CSV 里没有数据行（有表头吗？）")
     return rows
 
+def _try_modelscope(ms_id: str, split: str) -> Any:
+    """ModelScope 下载，失败返回 None（不抛错，交给调用方编排兜底顺序）。"""
+    try:
+        from modelscope.msdatasets import MsDataset
+    except ImportError:
+        return None
+    try:
+        # trust_remote_code：modelscope/gsm8k 等脚本性镜像在新版 datasets 下必须显式声明
+        return MsDataset.load(ms_id, split=split, trust_remote_code=True)
+    except Exception:  # noqa: BLE001 — 网络/仓库不存在都算「这个源不可用」
+        return None
+
+
 def _from_hub(source: dict[str, Any]) -> list[dict[str, Any]]:
     repo = str(source["repo"])
     split = source.get("split") or "train"
     field = source.get("field")
+    # prefer="modelscope"：国内网络直连 ModelScope，HF 只做兜底
+    prefer_ms = str(source.get("prefer", "")).lower() == "modelscope"
 
-    hf_error: BaseException
+    hf_error: BaseException | None = None
+    if not prefer_ms:
+        try:
+            from datasets import load_dataset
+
+            # 有的 repo 有多个配置（如 openai/gsm8k 的 "main"），必须显式指定
+            name = source.get("config")
+            ds = (
+                load_dataset(repo, name, split=split)
+                if name
+                else load_dataset(repo, split=split)
+            )
+        except Exception as exc:  # noqa: BLE001 — 网络/仓库/没装 datasets 都算「这个源不可用」
+            hf_error = exc
+            logger.warning("从 HuggingFace 下载数据集 %s 失败：%s", repo, exc)
+        else:
+            return _collect_hub_rows(ds, field, repo, "HuggingFace")
+
+    # HF 失败/跳过 → ModelScope 兜底（与模型的加载顺序一致，见 models/hf_common.py）
+    ms_id = source.get("modelscope") or repo
+    ds = _try_modelscope(ms_id, split)
+    if ds is not None:
+        return _collect_hub_rows(ds, field, ms_id, "ModelScope")
+
+    if prefer_ms:
+        raise RuntimeError(
+            f"从 ModelScope 下载数据集 {ms_id} 失败（prefer=modelscope，未尝试 HuggingFace）。\n"
+            f"  可能原因：modelscope 未安装（pip install modelscope），"
+            f"或 repo/split 配置不对（当前 split={split!r}）。"
+        )
+
+    # 兜底也失败 → 尝试 HF 未成功时给出双源错误
     try:
         from datasets import load_dataset
 
-        # 有的 repo 有多个配置（如 openai/gsm8k 的 "main"），必须显式指定
         name = source.get("config")
         ds = (
             load_dataset(repo, name, split=split)
             if name
             else load_dataset(repo, split=split)
         )
-    except Exception as exc:  # noqa: BLE001 — 网络/仓库/没装 datasets 都算「这个源不可用」
-        hf_error = exc
-        logger.warning("从 HuggingFace 下载数据集 %s 失败：%s", repo, exc)
-    else:
-        return _collect_hub_rows(ds, field, repo, "HuggingFace")
-
-    # HF 失败 → ModelScope 兜底（与模型的加载顺序一致，见 models/hf_common.py）
-    try:
-        from modelscope.msdatasets import MsDataset
-    except ImportError:
-        raise RuntimeError(
-            f"从 HuggingFace 下载数据集 {repo} 失败，而 modelscope 未安装，无法 fallback。\n"
-            f"  HF 失败原因：{hf_error}\n"
-            f"  两条出路任选：pip install datasets（HuggingFace），"
-            f"或 pip install modelscope（国内网络）。"
-        ) from hf_error
-
-    ms_id = source.get("modelscope") or repo
-    try:
-        ds = MsDataset.load(ms_id, split=split)
-    except Exception as ms_exc:  # noqa: BLE001
+    except Exception as exc2:  # noqa: BLE001
         raise RuntimeError(
             f"从 HuggingFace 与 ModelScope 下载数据集 {repo} 都失败了。\n"
-            f"  HuggingFace（{repo}）：{hf_error}\n"
-            f"  ModelScope（{ms_id}）：{ms_exc}\n"
+            f"  HuggingFace（{repo}）：{hf_error or exc2}\n"
+            f"  ModelScope（{ms_id}）：不可用（未安装 modelscope 或加载失败）\n"
             f"  字段名不对时检查 source 里的 field；split 不对时检查 split。"
-        ) from ms_exc
-    return _collect_hub_rows(ds, field, ms_id, "ModelScope")
+        ) from exc2
+    return _collect_hub_rows(ds, field, repo, "HuggingFace")
 
 
 def _collect_hub_rows(ds: Any, field: str | None, name: str, origin: str) -> list[dict[str, Any]]:

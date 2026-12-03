@@ -4,6 +4,11 @@ tqdm>=4.64
 omegaconf>=2.3
 PyYAML>=6.0
 transformers>=4.37,<5
+
+# vLLM 采样引擎（generation/ 包 + rollout type='vllm'）的硬依赖：
+# VLLMGeneration 用 accelerate.state 探测 FSDP/ZeRO-3（DistributedBackend）。
+# 不用 vllm 引擎时可缺，import 有可用性守卫。
+accelerate>=1.0
 modelscope >= 1.40.1
 
 # RL 的 --dataset 下载（本地 --prompts 不需要它）。

@@ -249,6 +249,13 @@ class RLTrainer(Trainer):
             )
 
         # ================= A. 生成 =================
+        # vLLM 类后端持有独立的推理副本，必须先把最新训练权重推过去再采样，
+        # 否则 rollout 采的是旧策略（ratio 系统性偏离 1，且随步数累积）。
+        # HF 引擎没有 sync_weights（生成与训练共享同一对象），这里 duck-type
+        # 调用，对它们是 no-op。
+        sync_weights = getattr(self.rollout, "sync_weights", None)
+        if callable(sync_weights):
+            sync_weights(self.actor.module)
         with torch.no_grad():
             batch = self.rollout.generate(
                 prompts,

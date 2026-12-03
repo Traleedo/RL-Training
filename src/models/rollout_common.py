@@ -37,6 +37,7 @@ __all__ = [
     "attach_token_logprobs",
     "recompute_batch_logprobs",
     "resolve_pad_token_id",
+    "sampled_token_logprobs",
 ]
 
 
@@ -86,6 +87,12 @@ def chat_prompt_ids(tokenizer, prompt: str | dict) -> list[int]:
             messages, tokenize=False, add_generation_prompt=True
         )
         ids = tokenizer(text, add_special_tokens=False)["input_ids"]
+    # transformers ≥5：tokenize=True 默认返回 BatchEncoding（dict 形状）而不是
+    # id 列表——迭代 dict 只会拿到 'input_ids' 这样的键名。两种版本都归一成列表。
+    if hasattr(ids, "keys"):
+        ids = ids["input_ids"]
+    if ids and isinstance(ids[0], (list, tuple)):      # 批量形状 [1, L] → 取第一条
+        ids = ids[0]
     return [int(t) for t in ids]
 
 
@@ -198,3 +205,34 @@ def recompute_batch_logprobs(model, batch: Batch) -> Batch:
 
     batch[F.ROLLOUT_LOGPROBS] = logprobs.detach()
     return batch
+
+
+def sampled_token_logprobs(
+    completion_ids: list[list[int]],
+    logprobs: list[list[list[float | None]]],
+    logprob_token_ids: list[list[list[int]]] | None,
+) -> list[list[float]] | None:
+
+    out: list[list[float]] = []
+    for i, seq in enumerate(logprobs):
+        if len(seq) != len(completion_ids[i]):
+            return None  # 长度不对齐（EOS 截断差异），让调用方兜底
+        row: list[float] = []
+        for j, candidates in enumerate(seq):
+            if not candidates:
+                return None
+            if len(candidates) == 1:
+                value = candidates[0]
+            else:
+                if logprob_token_ids is None:
+                    return None
+                ids_row = logprob_token_ids[i][j]
+                tid = completion_ids[i][j]
+                if tid not in ids_row:
+                    return None
+                value = candidates[ids_row.index(tid)]
+            if value is None:  # NaN 被规范化成 None —— 采样 logprob 缺失
+                return None
+            row.append(float(value))
+        out.append(row)
+    return out

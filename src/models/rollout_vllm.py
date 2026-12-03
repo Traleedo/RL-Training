@@ -37,6 +37,7 @@ from models.rollout_common import (
     chat_prompt_ids,
     prompt_display_text,
     recompute_batch_logprobs,
+    sampled_token_logprobs,
 )
 
 if TYPE_CHECKING:
@@ -279,30 +280,10 @@ class VllmRolloutEngine(RolloutEngine):
     ) -> list[list[float]] | None:
         """从 vLLM 的 top-k logprobs 里抽出**采样 token** 的那个。
 
-        - ``logprobs=0``（本引擎的默认请求）：每个位置内层维度恰为 1，直接取；
-        - top-k 请求：采样 token 一定在候选里（vLLM 契约），按 token id 匹配。
+        实现已下沉到 :func:`models.rollout_common.sampled_token_logprobs`，
+        与 ``VllmTurnBackend``（多轮工具调用）共用同一份实现。
         """
-        out: list[list[float]] = []
-        for i, seq in enumerate(logprobs):
-            if len(seq) != len(completion_ids[i]):
-                return None  # 长度不对齐（EOS 截断差异），退回重算
-            row: list[float] = []
-            for j, candidates in enumerate(seq):
-                if not candidates:
-                    return None
-                if len(candidates) == 1:
-                    value = candidates[0]
-                else:
-                    ids_row = logprob_token_ids[i][j]
-                    tid = completion_ids[i][j]
-                    if tid not in ids_row:
-                        return None
-                    value = candidates[ids_row.index(tid)]
-                if value is None:  # NaN 被规范化成 None —— 采样 logprob 缺失
-                    return None
-                row.append(float(value))
-            out.append(row)
-        return out
+        return sampled_token_logprobs(completion_ids, logprobs, logprob_token_ids)
 
     def _recompute(self, batch):
         """actor 重算行为策略 logprob（采样端没给或给了但对不齐时）。"""
