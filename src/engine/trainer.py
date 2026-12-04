@@ -288,6 +288,32 @@ class Trainer:
         trainable = self._trainable_parameters()
         grad_clip = float(self.cfg.optim.get("grad_clip", 1.0))
 
+        # 训练相位必须显式切到 train 模式：HF ``from_pretrained`` 出来的模型
+        # 默认停在 eval，而 transformers 的梯度检查点只在 ``module.training``
+        # 为 True 时生效 —— 不切的话 E 相位会把全部中间激活留在显存里
+        # （1.5B × 3072 token × mb=2 ≈ 17 GiB），单卡 colocate 必 OOM。
+        # Qwen 这类无 dropout 的模型数值上 train/eval 无差别，所以此前一直
+        # 没暴露 —— 爆的是显存，不是精度。
+        writers = self._train_phase_writers()
+        for component in writers:
+            component.train()
+        try:
+            self._run_epochs(batch, collected, epochs, mini_batch_size, trainable, grad_clip)
+        finally:
+            # 恢复 eval：rollout（HF 后端）采样应当是确定性的，别把 dropout
+            # 带进下一步生成。
+            for component in writers:
+                component.eval()
+
+    def _run_epochs(
+        self,
+        batch: Batch,
+        collected: dict[str, list[float]],
+        epochs: int,
+        mini_batch_size: int,
+        trainable: Any,
+        grad_clip: float,
+    ) -> None:
         for epoch in range(epochs):
             minibatches = self._split_for_train(
                 batch, mini_batch_size, seed=self.seed + epoch

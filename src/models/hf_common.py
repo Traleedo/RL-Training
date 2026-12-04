@@ -190,10 +190,57 @@ def load_causal_lm(model_config: Any, tokenizer=None):
     # transformer 的 hidden states 在 mb=2 时也有 ~1 GiB 量级，越长越贵）。
     # 对 1.5B 模型开销 ~30% 前向时间，单卡 colocate 场景基本必开。
     if model_config.get("gradient_checkpointing", False):
-        model.gradient_checkpointing_enable(
-            gradient_checkpointing_kwargs={"use_reentrant": False}
+        import functools
+
+        import transformers
+
+        try:
+            model.gradient_checkpointing_enable(
+                gradient_checkpointing_kwargs={"use_reentrant": False}
+            )
+        except Exception as exc:  # noqa: BLE001 — 5.x 可能改名/变签名
+            logger.warning("gradient_checkpointing_enable 失败（%s），走手动补设", exc)
+
+        # transformers 5.x 改了启用机制（checkpoint 包装挪到 forward 上，走
+        # set_gradient_checkpointing），旧的 gradient_checkpointing_enable 在
+        # 它上面可能不再给层设标志 —— 而判定条件（无论哪个版本）都只看层
+        # 上的 gradient_checkpointing / _gradient_checkpointing_func / training。
+        # 所以官方路径走完后逐层验证，缺了就手动补齐。
+        try:
+            from transformers.modeling_layers import GradientCheckpointingLayer
+
+            gc_layers = [
+                m for m in model.modules() if isinstance(m, GradientCheckpointingLayer)
+            ]
+        except ImportError:
+            gc_layers = [
+                m
+                for m in model.modules()
+                if hasattr(m, "gradient_checkpointing")
+                and hasattr(m, "_gradient_checkpointing_func")
+            ]
+        manual = 0
+        ckpt_func = functools.partial(
+            torch.utils.checkpoint.checkpoint, use_reentrant=False
         )
-        logger.info("已开启 gradient checkpointing（use_reentrant=False）")
+        for layer in gc_layers:
+            if not getattr(layer, "gradient_checkpointing", False) or not hasattr(
+                layer, "_gradient_checkpointing_func"
+            ):
+                layer.gradient_checkpointing = True
+                layer._gradient_checkpointing_func = ckpt_func
+                manual += 1
+        logger.info(
+            "已开启 gradient checkpointing（transformers %s，%d 层，%s）",
+            transformers.__version__,
+            len(gc_layers),
+            "官方 enable 生效" if manual == 0 else f"手动补设 {manual} 层",
+        )
+        if not gc_layers:
+            logger.warning(
+                "没有找到任何 GradientCheckpointingLayer —— 这个 transformers "
+                "版本的层实现不认识，GC 将不生效（E 相位显存会大得多）！"
+            )
     return model, tok
 
 
