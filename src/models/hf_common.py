@@ -186,6 +186,14 @@ def load_causal_lm(model_config: Any, tokenizer=None):
 
     tok = load_tokenizer(model_config, tokenizer)
     model = _from_pretrained(AutoModelForCausalLM, model_config, tok)
+    # 梯度检查点：用一次重算前向换掉 E 相位里的全部中间激活（28 层
+    # transformer 的 hidden states 在 mb=2 时也有 ~1 GiB 量级，越长越贵）。
+    # 对 1.5B 模型开销 ~30% 前向时间，单卡 colocate 场景基本必开。
+    if model_config.get("gradient_checkpointing", False):
+        model.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False}
+        )
+        logger.info("已开启 gradient checkpointing（use_reentrant=False）")
     return model, tok
 
 
