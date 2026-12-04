@@ -189,7 +189,7 @@ def main():
         bf16=True,
         gradient_checkpointing=True,
         optim="adamw_torch_fused",
-        report_to="wandb",  # 或 "tensorboard"
+        report_to="swanlab",  # 或 "tensorboard"
         remove_unused_columns=False,
     )
     

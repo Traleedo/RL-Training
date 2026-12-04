@@ -177,7 +177,7 @@ def overlay_fixture(cfg: DictConfig, **overrides: Any) -> DictConfig:
             node.max_positions = max(int(node.max_positions), 512)
 
     if cfg.get("loggers"):
-        # fixture 一律跑在内存里，不该因为某个配置开了 wandb 就去连网。
+        # fixture 一律跑在内存里，不该因为某个配置开了 swanlab 就去连网。
         cfg.loggers = [{"type": "console", "every_n_steps": 1}]
 
     if overrides:

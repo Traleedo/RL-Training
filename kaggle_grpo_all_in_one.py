@@ -2,7 +2,7 @@
 # 将以下所有代码复制到一个 Kaggle Notebook 的 cell 中运行
 
 # ============== 第一步:安装依赖 ==============
-!pip install -q transformers trl datasets accelerate peft wandb
+!pip install -q transformers trl datasets accelerate peft swanlab
 
 # ============== 第二步:下载模型 ==============
 import os

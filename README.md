@@ -771,28 +771,28 @@ class MyComponent(Component):
 - **RNG 四路都要存**（python / numpy / torch / cuda）。少了它们，续跑出来的
   采样序列与不中断时不同，实验不可复现。
 
-### 日志后端：console 与 wandb
+### 日志后端：console 与 swanlab
 
-`loggers` 是一个列表，所以「控制台 + wandb 同时开」只是 YAML 里多一行
+`loggers` 是一个列表，所以「控制台 + swanlab 同时开」只是 YAML 里多一行
 （见 `configs/base.yaml` 里注释掉的示例）：
 
 ```yaml
 loggers:
   - type: console
     every_n_steps: 1
-  - type: wandb
+  - type: swanlab
     project: rl-training
-    mode: offline        # 没外网时；也可 export WANDB_MODE=offline
+    mode: offline        # 没外网时；也可 export SWANLAB_MODE=offline
 ```
 
 ⚠️ **列表是整块替换而不是追加**：OmegaConf 合并时 `loggers` 直接覆盖，
 所以在算法配置里写 `loggers` 会把 base 里的 console 一并丢掉 —— 要两个就
 在同一块里都列出来。
 
-`wandb` 是**可选依赖**：没装、或 `init` 失败（未登录 / 连不上外网）时，
+`swanlab` 是**可选依赖**：没装、或 `init` 失败（未登录 / 连不上外网）时，
 后端降级为 no-op 并打一条 WARNING，**训练照跑**。日志后端不该有能力让训练挂掉，
-所以 `import wandb` 写在方法体里而不是模块顶层 —— 否则没装时连
-`import components` 都会失败。配置经 `log_config()` 进 wandb 的 hparams，
+所以 `import swanlab` 写在方法体里而不是模块顶层 —— 否则没装时连
+`import components` 都会失败。配置经 `log_config()` 进 swanlab 的 config，
 `run_name` 从 `trainer.run_name` 兜底，不用在 YAML 里写两遍。
 
 ### 离线数据

@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg.trainer.total_steps = args.steps
     steps = int(cfg.trainer.total_steps)
     # run_name 决定 checkpoint 目录（base.yaml 里是 checkpoints/${trainer.run_name}）。
-    # 没显式写名字就用算法名，顺带也给 wandb 一个可读的 run 名。
+    # 没显式写名字就用算法名，顺带也给 swanlab 一个可读的 run 名。
     if not cfg.trainer.get("run_name"):
         cfg.trainer.run_name = algorithm_path.stem
     kind = str(cfg.trainer.get("kind", "rl")).lower()

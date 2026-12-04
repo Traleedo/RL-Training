@@ -41,10 +41,10 @@ snapshot_download(repo_id=model_id, local_dir=local_dir)
 ```bash
 !pip install -q transformers trl datasets accelerate peft
 !pip install -q flash-attn --no-build-isolation  # 可选,加速注意力计算
-!pip install -q wandb  # 可选,用于监控
+!pip install -q swanlab  # 可选,用于监控
 
-# 登录 wandb (如果使用)
-!wandb login YOUR_WANDB_API_KEY
+# 登录 swanlab (如果使用)
+!swanlab login YOUR_SWANLAB_API_KEY
 ```
 
 ## 第三步:运行训练
@@ -136,8 +136,8 @@ dataset.save_to_disk("./ultrafeedback")
 # 在 notebook 中实时监控
 !nvidia-smi -l 1
 
-# 查看 wandb 日志
-# 访问 https://wandb.ai 查看训练曲线
+# 查看 swanlab 日志
+# 访问 https://swanlab.cn 查看训练曲线
 ```
 
 ## 训练完成后

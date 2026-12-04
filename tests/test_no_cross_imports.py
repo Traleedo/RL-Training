@@ -29,14 +29,14 @@ COMPONENTS = SRC / "components"
 #:
 #: 这份清单管的是**第三方依赖**那一条轴，与「不许横向 import 兄弟子包 / 不许
 #: 反向 import engine」是两件事（后两条由下面两个测试单独守）。
-#: ``wandb`` 与 ``omegaconf`` / ``transformers`` 同类：日志后端的可选依赖，
+#: ``swanlab`` 与 ``omegaconf`` / ``transformers`` 同类：日志后端的可选依赖，
 #: 且是**函数体内**的惰性 import（没装时降级为 no-op），不构成 components 之间
 #: 的耦合。
 #:
 #: ``math_verify`` / ``latex2sympy2_extended`` 是可验证奖励（数学答案判定）
 #: 的解析器，同样只在 scorer 内部惰性 import；不用该 scorer 时不需要安装。
 ALLOWED_PREFIXES = (
-    "core", "models", "torch", "numpy", "omegaconf", "transformers", "wandb",
+    "core", "models", "torch", "numpy", "omegaconf", "transformers", "swanlab",
     "math_verify", "latex2sympy2_extended",
 )
 

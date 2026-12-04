@@ -13,17 +13,17 @@ loggers:
   - type: console
     every_n_steps: 1
 
-  # wandb 默认不开（可选依赖，没装或初始化失败会降级为 no-op）。要开就取消注释：
-  #   pip install wandb
+  # swanlab 默认不开（可选依赖，没装或初始化失败会降级为 no-op）。要开就取消注释：
+  #   pip install swanlab && swanlab login
   #
   # ⚠️ console 那一行要留着 —— OmegaConf 合并是**整块替换列表**而不是追加，
   #    在算法配置里写 loggers 会把 base 里的 console 一并丢掉。
-  # 本机没有外网时用 mode: offline（或 export WANDB_MODE=offline），
-  # 跑完再用 wandb sync 上传。
+  # 本机没有外网时用 mode: offline（或 export SWANLAB_MODE=offline），
+  # 跑完再用 swanlab sync 上传。
   #
-  - type: wandb
+  - type: swanlab
     project: rl-training
-    mode: online        # online / offline / disabled
+    mode: online        # online / offline / disabled / local
     every_n_steps: 1
 
 checkpointer:

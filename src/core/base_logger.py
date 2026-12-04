@@ -21,7 +21,7 @@ class Logger(Component):
         raise NotImplementedError
 
     def log_config(self, cfg: Any) -> None:
-        """记录配置。后端支持的话（wandb / tensorboard 的 hparams）值得实现。"""
+        """记录配置。后端支持的话（swanlab / tensorboard 的 hparams）值得实现。"""
 
     def log_text(self, key: str, text: str, step: int) -> None:
         """记录一段文本，例如抽样出来的生成结果。默认忽略。"""

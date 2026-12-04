@@ -41,8 +41,16 @@ if TYPE_CHECKING:
 
 if is_peft_available():
     from peft import LoraConfig
-    from peft.tuners.lora import LoraLayer, ParamWrapper
     from peft.utils import ModulesToSaveWrapper
+    try:
+        from peft.tuners.lora import LoraLayer, ParamWrapper
+    except ImportError:
+        # 旧版 peft 没有 ParamWrapper（新版才把 base 参数包装进 ParamWrapper）。
+        # 该分支只影响 PEFT 模型的权重同步（LoRA delta out-of-place 合并）；
+        # 全参模型不受影响，ParamWrapper=None 时退回 get_base_layer() 路径。
+        from peft.tuners.lora import LoraLayer
+
+        ParamWrapper = None
 
 if is_bitsandbytes_available():
     import bitsandbytes as bnb
@@ -352,7 +360,7 @@ class VLLMGeneration:
         if is_peft_model(model):
             # The weight each LoRA layer adapts, which vLLM receives with the adapters merged in
             lora_layers = {
-                module.get_param() if isinstance(module, ParamWrapper) else module.get_base_layer().weight: module
+                module.get_param() if ParamWrapper is not None and isinstance(module, ParamWrapper) else module.get_base_layer().weight: module
                 for module in model.modules()
                 if isinstance(module, LoraLayer)
             }
