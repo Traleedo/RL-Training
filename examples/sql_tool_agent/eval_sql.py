@@ -302,6 +302,8 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--device", default=None, help="cuda / cpu，默认自动")
     ap.add_argument("--out", default=None, help="逐题详情 JSONL 输出路径")
+    ap.add_argument("--json-out", default=None,
+                    help="逐题详情 JSON 数组输出路径（含轨迹全文）")
     ap.add_argument("--verbose", action="store_true", help="打印每条轨迹")
     args = ap.parse_args()
 
@@ -375,6 +377,11 @@ def main() -> int:
             for d in details:
                 f.write(json.dumps(d, ensure_ascii=False) + "\n")
         print(f"逐题详情已写入 {args.out}")
+
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump(details, f, ensure_ascii=False, indent=2)
+        print(f"JSON 数组已写入 {args.json_out}")
     return 0
 
 
