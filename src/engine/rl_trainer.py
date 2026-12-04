@@ -220,6 +220,19 @@ class RLTrainer(Trainer):
             torch.cuda.synchronize(self.device)
         return time.perf_counter()
 
+    def _free_gib(self) -> float:
+        """相位边界显存探针：整机视角的空闲显存（GiB）。
+
+        为什么不用 ``memory_allocated``：colocate 模式下 vLLM 的 KV cache 和
+        训练侧共享同一块 GPU，但两边各有各的分配器，单看 PyTorch 的账本会
+        漏掉 vLLM 那一半。``mem_get_info`` 直接问驱动要剩余量，谁吃了显存
+        一目了然 —— 每步三个探针进 swanlab，OOM 之前就能看到趋势。
+        """
+        if self.device.type != "cuda":
+            return float("nan")
+        free_b, _ = torch.cuda.mem_get_info(self.device)
+        return free_b / 2**30
+
     # ==================================================================
     # 训练
     # ==================================================================
@@ -268,9 +281,14 @@ class RLTrainer(Trainer):
         batch.require(*F.ROLLOUT_OUTPUT_FIELDS, who="train_step 在 rollout 之后")
         t = self._now()
         timings["time/rollout_s"] = t - t_begin
+        timings["mem/after_rollout_free_gib"] = self._free_gib()
         t_begin = t
         if self.global_step == 0:
-            logger.info("  生成完成：%.1fs", timings["time/rollout_s"])
+            logger.info(
+                "  生成完成：%.1fs（剩余显存 %.1f GiB）",
+                timings["time/rollout_s"],
+                timings["mem/after_rollout_free_gib"],
+            )
 
         # ================= B. 打分 -> 奖励处理链 =================
         raw_reward_stats: dict[str, float] = {}
@@ -315,9 +333,14 @@ class RLTrainer(Trainer):
 
         t = self._now()
         timings["time/prepare_s"] = t - t_begin
+        timings["mem/after_prepare_free_gib"] = self._free_gib()
         t_begin = t
         if self.global_step == 0:
-            logger.info("  参考模型前向完成：%.1fs", timings["time/prepare_s"])
+            logger.info(
+                "  参考模型前向完成：%.1fs（剩余显存 %.1f GiB）",
+                timings["time/prepare_s"],
+                timings["mem/after_prepare_free_gib"],
+            )
 
         # ================= D. 优势 =================
         with torch.no_grad():
@@ -342,7 +365,10 @@ class RLTrainer(Trainer):
 
         t = self._now()
         timings["time/train_s"] = t - t_begin
-        timings["time/step_s"] = sum(timings.values())
+        timings["mem/after_train_free_gib"] = self._free_gib()
+        timings["time/step_s"] = sum(
+            v for k, v in timings.items() if k.startswith("time/")
+        )
         if self.global_step == 0:
             logger.info(
                 "  第 1 步完成：rollout %.1fs / score %.1fs / prepare %.1fs / "
