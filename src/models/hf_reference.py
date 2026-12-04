@@ -61,8 +61,9 @@ class HFFrozenReference(Reference):
         attention_mask = batch[F.ATTENTION_MASK].to(model_device)
         n = input_ids.shape[0]
         # 整批前向的 logits 是 [B, L, V]：64 条 × ~600 token × 152k 词表，
-        # 转 float32 瞬态峰值 ~24 GiB，24 GB 卡（3090）必 OOM。按行分块前向，
-        # 每块峰值压到 ~3 GiB。可用 model.reference_micro_batch 调（0/负数 = 整批）。
+        # bf16 本体就有 ~12 GiB。按行分块前向 + gather_token_logprobs 的
+        # logsumexp 恒等式（不物化 fp32 log_softmax），峰值压到 GiB 级。
+        # 可用 model.reference_micro_batch 调（0/负数 = 整批）。
         chunk = int(getattr(self.model_config, "reference_micro_batch", 4) or 0) or n
         out = torch.zeros(input_ids.shape, dtype=torch.float32, device=model_device)
         with torch.no_grad():

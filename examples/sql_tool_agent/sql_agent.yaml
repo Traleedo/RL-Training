@@ -25,6 +25,9 @@ rollout:
   # vllm_config:
   #   mode: colocate              # 同进程 vLLM 副本，trainer 每步自动同步权重
   #   gpu_memory_utilization: 0.55  # 与训练模型共卡，给训练侧留显存
+  #   enable_sleep_mode: true     # 训练相位把 vLLM 权重+KV 整体 sleep 掉（TRL
+  #                               # 式 level=2），训练结束再 wake——40GB 单卡
+  #                               # colocate 全参微调基本必开
   #   max_model_length: 4096        # 须 >= max_total_tokens
 
   # ---- 多轮 ---------------
